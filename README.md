@@ -48,7 +48,7 @@ You need:
 - [Blood](https://github.com/anomalyco/blood) 0.0.26. Other versions may not build this
 - a Mattermost personal access token for each account. An administrator has to turn these on, and by default only administrators can create them, so you may need to ask for permission
 
-There are no prebuilt binaries. Then:
+There are no [prebuilt binaries](#why-there-is-no-download). Then:
 
 1. Build it:
    ```sh
@@ -104,6 +104,17 @@ Measured against the agent design precepts:
 - **Bot ownership:** if Mattermost won't say who owns a bot, the server prints a note and carries on.
 - **Prompt injection:** posts are labelled as untrusted, but a label doesn't stop a model from obeying them. The policy is the real control.
 - **Log contents:** the audit log holds the full text of posts and searches, and isn't rotated.
+
+## Why there is no download
+
+A prebuilt binary would be easy to ship: it's one 1 MB file that needs nothing beyond what comes with macOS, and people wouldn't have to install a pre-alpha compiler. We've held off because:
+
+- **Trust:** people would be giving their Mattermost token to a program they can't easily inspect. Builds aren't byte-for-byte reproducible, so rebuilding the source wouldn't confirm that a download matches it.
+- **Signing:** without an Apple Developer certificate, macOS will probably block a copy downloaded in a browser. People shouldn't learn to click past that warning.
+- **Updates:** nothing updates automatically, so old copies with bugs would stay in use.
+- **Little gain:** building takes one command and a few seconds once Blood is installed. Each person still needs a token and permission to create one.
+
+It's worth another look when someone who doesn't want to install Blood needs this. Releases should then be built by GitHub from a tagged version, signed and notarized with an Apple certificate, and published with a checksum. If a whole team needs it, put that effort into the hosted version below, which needs no download.
 
 ## Sharing it with a team
 
