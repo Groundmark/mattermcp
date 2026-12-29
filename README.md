@@ -148,4 +148,4 @@ Please use [GitHub issues](https://github.com/Groundmark/mattermcp/issues), so e
 
 ## License
 
-[Apache License 2.0](LICENSE).
+Copyright 2026 Groundmark. Licensed under the [Apache License 2.0](LICENSE).
