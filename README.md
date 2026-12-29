@@ -117,7 +117,7 @@ We're choosing to wait until:
 - **Our hosting settles.** A service that holds everyone's tokens needs a stable home and someone to look after it.
 - **People ask for it.** Using the local version first will show whether it's worth running a service.
 
-There are no dates. If you'd use a hosted version, open an issue and say what for.
+There are no dates. If you'd use a hosted version, [open an issue](https://github.com/Groundmark/mattermcp/issues) and say what for.
 
 ## Why there is no download
 
@@ -139,3 +139,13 @@ Separate copies suit a few technical people. A whole team would need a hosted ve
 - tokens stay on the server, out of reach of agents on people's computers
 
 Mattermost offers only one OAuth scope, `user`, so those tokens would also carry the person's full access. The server would have to store them safely, and administrators should still use a separate account. Blood's own TLS and cryptography shouldn't be used for this; put a proven web server in front.
+
+## Questions, bugs and ideas
+
+Please use [GitHub issues](https://github.com/Groundmark/mattermcp/issues), so everything is in one place. For a bug, include what you did, what happened, and your macOS and Blood versions (`blood --version`).
+
+**Leave out tokens, private messages and your audit log**, which holds the full text of posts and searches. If you find a security problem, tell a maintainer privately and don't open an issue. If a token may have leaked, revoke it first.
+
+## License
+
+[Apache License 2.0](LICENSE).
