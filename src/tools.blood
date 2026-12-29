@@ -99,6 +99,8 @@ fn posts_out(s: Server, v: std.json.Value, channels: [Channel]) -> str needs { s
                 let .Some(idv) = order.at_view(i) else { break }
                 let id = idv.as_str() ?? ""
                 let .Some(p) = all.get_view(id) else { continue }
+                // Joins, renames and so on carry a user's id, but that user didn't write them.
+                if text_at(p, "type").starts_with("system_") { continue }
                 let ms: i64 = if p.get_view("create_at") is .Some(t) { t.as_i64() ?? 0 } else { 0 }
                 ids.push(Stamped { ms, id })
             }

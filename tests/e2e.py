@@ -115,6 +115,13 @@ class E2E(unittest.TestCase):
             self.assertEqual([p["message"] for p in posts], ["hello", "a reply"])
             self.assertEqual({(p["author"], p["thread_id"]) for p in posts}, {("ross", P1)})
 
+    def test_system_messages_are_dropped(self):
+        self.policy()
+        self.srv.posts.append({**post(i("4"), SANDBOX, "ross joined the channel."), "type": "system_join_channel"})
+        self.srv.posts.append({**post(i("5"), SANDBOX, "from a webhook"), "type": "slack_attachment"})
+        for r in self.call(("read_channel", {"channel": "sandbox"}), ("search_posts", {"terms": "x"})):
+            self.assertEqual([p["message"] for p in json.loads(r[1])["posts"]], ["hello", "a reply", "from a webhook"])
+
     def test_post_is_exact_and_logged(self):
         self.policy()
         r, = self.call(("create_post", {"channel": "sandbox", "message": NASTY, "thread_id": P2}))
