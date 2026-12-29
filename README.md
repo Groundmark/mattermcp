@@ -1,4 +1,4 @@
-![MatterMCP: Of course we used Blood](assets/banner.png)
+![MatterMCP: Of course we used Blood](assets/banner.svg)
 
 # mattermcp
 
