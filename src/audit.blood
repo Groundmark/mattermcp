@@ -8,6 +8,8 @@ pub struct Entry {
     pub decision: str
     pub channel: str
     pub detail: str
+    /// The account that acted. Absent in entries written before identities existed.
+    pub identity: Option<str> = .None
 }
 
 fn now_s() -> u64 needs { std.sys.Clock } {
@@ -15,11 +17,11 @@ fn now_s() -> u64 needs { std.sys.Clock } {
 }
 
 /// Appends one line. The caller must not act if this fails.
-pub fn record(p: Policy, tool: str, decision: str, channel: str, detail: str)
+pub fn record(p: Policy, tool: str, decision: str, channel: str, detail: str, identity: str)
     needs { std.sys.Fs, std.sys.Clock } fails { Problem } {
     let entry = Entry {
         at: now_s(), tool: tool.clone(), decision: decision.clone(),
-        channel: channel.clone(), detail: detail.clone(),
+        channel: channel.clone(), detail: detail.clone(), identity: .Some(identity.clone()),
     }
     let line = std.json.encode<Entry>(entry)
     line.push("\n")

@@ -7,16 +7,31 @@ pub struct Problem {
     pub message: str
 }
 
+/// An account the server may act as. Its token must belong to the Mattermost user called `name`.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Identity {
+    pub name: str
+    pub keychain_service: str
+    pub token_file: str
+    pub post_channels: Vec<str>
+}
+
+/// Posting has no wildcard: each channel is named.
+pub fn Identity.can_post(i: Identity, channel: str) -> bool {
+    channel != "*" && i.post_channels.contains(channel)
+}
+
 /// Every field is required, so an incomplete policy fails closed.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Policy {
     pub server_url: str
     pub team: str
-    pub keychain_service: str
-    pub token_file: str
+    /// The identity whose access decides what can be read.
+    pub read_as: str
+    pub identities: Vec<Identity>
     pub read_channels: Vec<str>
-    pub post_channels: Vec<str>
     pub max_posts_per_hour: u64
     pub audit_log: str
 }
@@ -31,9 +46,16 @@ pub fn Policy.parse(text: str) -> Policy fails { Problem } {
     }
     if !name_ok(p.team) { fail Problem { message: "team must be a URL name like my-team" } }
     if p.audit_log.is_empty() { fail Problem { message: "audit_log is required" } }
-    if p.keychain_service.is_empty() == p.token_file.is_empty() {
-        fail Problem { message: "set exactly one of keychain_service and token_file" }
+    let names: Vec<str> = []
+    for i in p.identities {
+        if !name_ok(i.name) { fail Problem { message: "identity names must be Mattermost usernames, without the @" } }
+        if names.contains(i.name) { fail Problem { message: "identity ${i.name} is listed twice" } }
+        if i.keychain_service.is_empty() == i.token_file.is_empty() {
+            fail Problem { message: "identity ${i.name}: set exactly one of keychain_service and token_file" }
+        }
+        names.push(i.name.clone())
     }
+    if !names.contains(p.read_as) { fail Problem { message: "read_as must name one of the identities" } }
     p
 }
 
@@ -42,9 +64,11 @@ pub fn Policy.can_read(p: Policy, channel: str) -> bool {
     p.read_channels.contains("*") || p.read_channels.contains(channel)
 }
 
-/// Posting has no wildcard: each channel is named.
-pub fn Policy.can_post(p: Policy, channel: str) -> bool {
-    channel != "*" && p.post_channels.contains(channel)
+/// Names of the identities that may post in at least one channel.
+pub fn Policy.posters(p: Policy) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in p.identities { if !i.post_channels.is_empty() { out.push(i.name.clone()) } }
+    out
 }
 
 pub fn url_ok(url: str) -> bool {

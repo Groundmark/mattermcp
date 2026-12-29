@@ -1,10 +1,26 @@
 {
   "server_url": "https://mattermost.example.com",
   "team": "my-team",
-  "keychain_service": "mattermcp-test",
-  "token_file": "",
-  "read_channels": ["mcp-sandbox"],
-  "post_channels": [],
+  "read_as": "me",
+  "identities": [
+    {
+      "name": "me",
+      "keychain_service": "mattermcp-me",
+      "token_file": "",
+      "post_channels": []
+    },
+    {
+      "name": "my-bot",
+      "keychain_service": "mattermcp-my-bot",
+      "token_file": "",
+      "post_channels": [
+        "mcp-sandbox"
+      ]
+    }
+  ],
+  "read_channels": [
+    "mcp-sandbox"
+  ],
   "max_posts_per_hour": 10,
   "audit_log": "/absolute/path/to/audit.jsonl"
 }

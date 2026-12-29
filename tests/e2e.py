@@ -1,11 +1,13 @@
 """End-to-end tests: the real binary against a fake Mattermost. Run: python3 tests/e2e.py"""
-import json, os, secrets, subprocess, tempfile, threading, unittest
+import json, os, secrets, subprocess, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BIN = os.path.join(os.path.dirname(__file__), "..", "bin", "mattermcp")
-TOKEN = secrets.token_hex(13)  # random, so finding it anywhere is a real leak
+BIN = os.path.join(os.path.dirname(__file__), "..", "bin", os.environ.get("MATTERMCP_BIN", "mattermcp"))
+# Random, so finding one anywhere is a real leak.
+TOKENS = {n: secrets.token_hex(13) for n in ("ross", "colin", "brooks")}
 i = lambda c: c * 26
-TEAM, ROSS, BOT = i("t"), i("r"), i("b")
+TEAM, ROSS, COLIN, BROOKS = i("t"), i("r"), i("c"), i("b")
+IDS = {"ross": ROSS, "colin": COLIN, "brooks": BROOKS}
 SANDBOX, SECRET, DM = i("s"), i("x"), i("d")
 P1, P2, P3 = i("1"), i("2"), i("3")
 NASTY = 'quote " back\\slash\nnew line é 🙂 \\n $HOME\nurl = "http://evil"'
@@ -26,17 +28,21 @@ class Fake(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n)) if n else None
         path = self.path.removeprefix("/api/v4")
-        s.seen.append((self.command, path, body))
-        s.ps += subprocess.run(["ps", "-axo", "args"], capture_output=True, text=True).stdout
-        if self.headers.get("Authorization") != "Bearer " + TOKEN: return self.reply({}, 401)
+        who = next((n for n, t in TOKENS.items() if self.headers.get("Authorization") == "Bearer " + t), None)
+        s.seen.append((self.command, path, body, who))
+        if s.watch_ps: s.ps += subprocess.run(["ps", "-axo", "args"], capture_output=True, text=True).stdout
+        if not who: return self.reply({}, 401)
         if s.fail_posts and (self.command, path) == ("POST", "/posts"): return self.reply({}, 500)
-        if path == "/users/me": return self.reply({"id": BOT, "username": "mcp-test"})
+        if path == "/users/me": return self.reply({"id": IDS[who], "username": who, "is_bot": who != "ross"})
+        if path.startswith("/bots/"):
+            if not s.can_see_bots: return self.reply({}, 404)
+            return self.reply({"owner_id": ROSS if path.endswith(COLIN) else i("e")})
         if path == "/teams/name/team": return self.reply({"id": TEAM})
         if path == f"/users/me/teams/{TEAM}/channels":
-            return self.reply([
+            return self.reply([c for c in [
                 {"id": SANDBOX, "name": "sandbox", "display_name": "Sandbox", "type": "P"},
                 {"id": SECRET, "name": "secret", "display_name": "Secret", "type": "P"},
-                {"id": DM, "name": f"{BOT}__{ROSS}", "display_name": "", "type": "D"}])
+                {"id": DM, "name": f"{COLIN}__{ROSS}", "display_name": "", "type": "D"}] if c["id"] in s.joined[who]])
         if path == "/users/ids": return self.reply([{"id": ROSS, "username": "ross"}])
         posts = {p["id"]: p for p in s.posts}
         if path.startswith("/channels/"):
@@ -63,18 +69,24 @@ class E2E(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
-        self.srv.seen, self.srv.ps, self.srv.fail_posts = [], "", False
+        self.srv.seen, self.srv.ps, self.srv.fail_posts, self.srv.can_see_bots = [], "", False, True
+        self.srv.watch_ps = False
+        self.srv.joined = {"ross": {SANDBOX, SECRET, DM}, "colin": {SANDBOX, DM}, "brooks": {SANDBOX}}
         self.srv.posts = [post(P1, SANDBOX, "hello"), post(P2, SANDBOX, "a reply", P1), post(P3, SECRET, "TOPSECRET")]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.path = lambda n: os.path.join(self.dir.name, n)
-        with open(self.path("token"), "w") as f: f.write(TOKEN + "\n")
+        for n, t in TOKENS.items():
+            with open(self.path(n), "w") as f: f.write(t + "\n")
+
+    def ident(self, name, *channels, token=None, **kw):
+        return dict(name=name, keychain_service="", token_file=self.path(token or name), post_channels=list(channels), **kw)
 
     def tearDown(self):
         self.srv.shutdown(); self.srv.server_close(); self.dir.cleanup()
 
     def policy(self, **kw):
-        p = dict(server_url=f"http://127.0.0.1:{self.srv.server_port}", team="team", keychain_service="",
-                 token_file=self.path("token"), read_channels=["sandbox"], post_channels=["sandbox"],
+        p = dict(server_url=f"http://127.0.0.1:{self.srv.server_port}", team="team", read_as="ross",
+                 identities=[self.ident("ross", "sandbox"), self.ident("colin", "sandbox")], read_channels=["sandbox"],
                  max_posts_per_hour=2, audit_log=self.path("audit.jsonl"))
         p.update(kw)
         with open(self.path("policy.json"), "w") as f: json.dump({k: v for k, v in p.items() if v is not None}, f)
@@ -93,7 +105,9 @@ class E2E(unittest.TestCase):
         rs = self.rpc(*[("tools/call", {"name": n, "arguments": a}) for n, a in calls])
         return [(not r["result"].get("isError", False), r["result"]["content"][0]["text"]) for r in rs]
 
-    def sent(self): return [b for m, p, b in self.srv.seen if (m, p) == ("POST", "/posts")]
+    def sent(self): return [b for m, p, b, w in self.srv.seen if (m, p) == ("POST", "/posts")]
+
+    def senders(self): return [w for m, p, b, w in self.srv.seen if (m, p) == ("POST", "/posts")]
 
     def audit(self):
         with open(self.path("audit.jsonl")) as f: return [json.loads(x) for x in f]
@@ -124,73 +138,121 @@ class E2E(unittest.TestCase):
 
     def test_post_is_exact_and_logged(self):
         self.policy()
-        r, = self.call(("create_post", {"channel": "sandbox", "message": NASTY, "thread_id": P2}))
+        r, = self.call(("create_post", {"post_as": "colin", "channel": "sandbox", "message": NASTY, "thread_id": P2}))
         self.assertTrue(r[0], r[1])
         self.assertEqual(self.sent(), [{"channel_id": SANDBOX, "message": NASTY, "root_id": P1}])
         self.assertEqual([e["decision"] for e in self.audit()], ["allowed", "done"])
 
     def test_failed_post_is_reported(self):
         self.policy(); self.srv.fail_posts = True
-        r, = self.call(("create_post", {"channel": "sandbox", "message": "hi"}))
+        r, = self.call(("create_post", {"post_as": "colin", "channel": "sandbox", "message": "hi"}))
         self.assertFalse(r[0]); self.assertIn("failed", [e["decision"] for e in self.audit()])
 
+    def test_choice_of_account(self):
+        self.policy(max_posts_per_hour=9)
+        a, b, c = self.call(("list_channels", {}), ("create_post", {"post_as": "ross", "channel": "sandbox", "message": "1"}),
+                            ("create_post", {"post_as": "colin", "channel": "sandbox", "message": "2", "thread_id": P1}))
+        out = json.loads(a[1])
+        self.assertEqual((out["reading_as"], out["channels"][0]["can_post_as"]), ("ross", ["ross", "colin"]))
+        self.assertEqual(out["identities"], [{"name": "ross", "bot": False}, {"name": "colin", "bot": True}])
+        self.assertEqual([json.loads(x[1])["author"] for x in (b, c)], ["ross", "colin"])
+        self.assertEqual(self.senders(), ["ross", "colin"])
+        self.assertEqual([e["identity"] for e in self.audit() if e["decision"] == "done"], ["ross", "colin"])
+        self.assertEqual({w for m, p, b, w in self.srv.seen if "/thread" in p or p.startswith("/posts/")}, {"ross"})
+
+    def test_old_log_lines_still_count(self):
+        self.policy(max_posts_per_hour=1)
+        with open(self.path("audit.jsonl"), "w") as f:
+            f.write(json.dumps(dict(at=int(time.time()), tool="create_post", decision="allowed", channel="c", detail="")) + "\n")
+        r, = self.call(("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x"}))
+        self.assertIn("limit", r[1]); self.assertEqual(self.sent(), [])
+
     # Attacks
+    def test_account_must_be_chosen_and_allowed(self):
+        self.policy(identities=[self.ident("ross"), self.ident("colin", "sandbox")])
+        m = {"channel": "sandbox", "message": "x"}
+        self.refused(("create_post", {**m}), ("create_post", {**m, "post_as": "ross"}),
+                     ("create_post", {**m, "post_as": "brooks"}), ("create_post", {**m, "post_as": ""}))
+        r, = self.rpc(("tools/list", {}))
+        t, = [t for t in r["result"]["tools"] if t["name"] == "create_post"]
+        self.assertEqual(t["inputSchema"]["properties"]["post_as"]["enum"], ["colin"])
+        self.assertIn("post_as", t["inputSchema"]["required"])
+
+    def test_both_accounts_must_be_in_the_channel(self):
+        self.policy(read_channels=["*"], identities=[self.ident("ross", "secret"), self.ident("colin", "secret", "sandbox")])
+        self.refused(("create_post", {"post_as": "colin", "channel": "secret", "message": "x"}))
+        os.remove(self.path("audit.jsonl")); self.srv.joined["ross"] = set()
+        self.refused(("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x"}))
+
+    def test_mislabelled_or_borrowed_accounts_stop_startup(self):
+        for ids in ([self.ident("ross"), self.ident("colin", "sandbox", token="ross")],
+                    [self.ident("ross"), self.ident("brooks", "sandbox")]):
+            self.policy(identities=ids); self.rpc()
+            self.assertEqual((self.out.returncode, self.out.stdout), (1, ""))
+
+    def test_unknown_bot_owner_is_noted(self):
+        self.srv.can_see_bots = False; self.policy(); r, = self.call(("list_channels", {}))
+        self.assertTrue(r[0]); self.assertIn("could not confirm who owns the bot colin", self.out.stderr)
+
     def test_post_tool_hidden_by_default(self):
-        self.policy(post_channels=[])
+        self.policy(identities=[self.ident("ross"), self.ident("colin")])
         r, = self.rpc(("tools/list", {}))
         self.assertNotIn("create_post", [t["name"] for t in r["result"]["tools"]])
         self.policy(); r, = self.rpc(("tools/list", {}))
         self.assertIn("create_post", [t["name"] for t in r["result"]["tools"]])
 
     def test_post_refused_when_off(self):
-        self.policy(post_channels=[])
-        r, = self.rpc(("tools/call", {"name": "create_post", "arguments": {"channel": "sandbox", "message": "x"}}))
+        self.policy(identities=[self.ident("ross"), self.ident("colin")])
+        r, = self.rpc(("tools/call", {"name": "create_post", "arguments": {"post_as": "colin", "channel": "sandbox", "message": "x"}}))
         self.assertTrue("error" in r or r["result"].get("isError"), r); self.assertEqual(self.sent(), [])
 
     def test_out_of_policy(self):
         self.policy(read_channels=["sandbox"])
         self.refused(("read_channel", {"channel": "secret"}), ("read_thread", {"post_id": P3}),
-                     ("create_post", {"channel": "secret", "message": "x"}),
-                     ("create_post", {"channel": "sandbox", "message": "x", "thread_id": P3}))
+                     ("create_post", {"post_as": "colin", "channel": "secret", "message": "x"}),
+                     ("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x", "thread_id": P3}))
 
     def test_bad_input(self):
         self.policy()
-        self.refused(("read_thread", {"post_id": "../users/me"}), ("create_post", {"channel": "sandbox", "message": "@Channel hi"}),
-                     ("create_post", {"channel": "sandbox", "message": " "}),
-                     ("create_post", {"channel": "sandbox", "message": "x", "force": True}),
-                     ("create_post", {"channel": "sandbox", "message": "x", "approved": "ross"}))
+        self.refused(("read_thread", {"post_id": "../users/me"}), ("create_post", {"post_as": "colin", "channel": "sandbox", "message": "@Channel hi"}),
+                     ("create_post", {"post_as": "colin", "channel": "sandbox", "message": " "}),
+                     ("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x", "force": True}),
+                     ("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x", "approved": "ross"}))
 
     def test_wildcard_excludes_dms_and_never_posts(self):
-        self.policy(read_channels=["*"], post_channels=["*"])
-        a, b = self.call(("list_channels", {}), ("create_post", {"channel": "secret", "message": "x"}))
+        self.policy(read_channels=["*"], identities=[self.ident("ross", "*"), self.ident("colin", "*")])
+        a, b = self.call(("list_channels", {}), ("create_post", {"post_as": "colin", "channel": "secret", "message": "x"}))
         self.assertEqual([x["name"] for x in json.loads(a[1])["channels"]], ["sandbox", "secret"])
         self.assertFalse(b[0]); self.assertEqual(self.sent(), [])
 
     def test_limit_survives_restart(self):
         self.policy()
-        m = ("create_post", {"channel": "sandbox", "message": "x"})
+        m = ("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x"})
         self.assertEqual([r[0] for r in self.call(m)] + [r[0] for r in self.call(m, m)], [True, True, False])
         self.assertEqual(len(self.sent()), 2)
 
     def test_no_log_no_post(self):
         self.policy(audit_log=self.path("missing/audit.jsonl"))
-        r, = self.call(("create_post", {"channel": "sandbox", "message": "x"}))
+        r, = self.call(("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x"}))
         self.assertFalse(r[0]); self.assertEqual(self.sent(), [])
 
     def test_bad_policy_stops_startup(self):
         for kw in ({"max_posts_per_hour": None}, {"extra": 1}, {"server_url": "http://example.com"},
-                   {"keychain_service": "both"}, {"token_file": self.path("nope")}):
+                   {"read_as": "colon"}, {"identities": []}, {"identities": [self.ident("ross"), self.ident("ross")]},
+                   {"identities": [self.ident("ross", token="nope")]}, {"identities": [self.ident("ross", extra=1)]},
+                   {"identities": [{**self.ident("ross"), "keychain_service": "both"}]}):
             self.policy(**kw); self.rpc()
             self.assertEqual((self.out.returncode, self.out.stdout), (1, ""), kw)
         self.assertEqual(self.srv.seen, [])
 
     def test_token_never_leaks(self):
+        self.srv.watch_ps = True
         self.policy()
-        self.call(("list_channels", {}), ("create_post", {"channel": "sandbox", "message": "x"}))
+        self.call(("list_channels", {}), ("create_post", {"post_as": "colin", "channel": "sandbox", "message": "x"}))
         self.assertIn("/usr/bin/curl", self.srv.ps)
         with open(self.path("audit.jsonl")) as f: log = f.read()
         for name, text in dict(ps=self.srv.ps, stdout=self.out.stdout, stderr=self.out.stderr, log=log).items():
-            self.assertFalse(TOKEN in text, "token leaked to " + name)  # don't print the process list
+            for t in TOKENS.values(): self.assertFalse(t in text, "token leaked to " + name)  # don't print the process list
 
 
 if __name__ == "__main__": unittest.main(verbosity=2)

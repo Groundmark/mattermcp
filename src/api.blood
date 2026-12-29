@@ -14,27 +14,27 @@ pub fn Client.new(move base: str, move token: str) -> Client {
 }
 
 /// Reads the token from the macOS Keychain or a file.
-pub fn load_token(p: Policy) -> str needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+pub fn load_token(p: Identity) -> str needs { std.sys.Process, std.sys.Fs } fails { Problem } {
     let raw = if p.token_file.is_empty() {
         let cmd = std.sys.command("/usr/bin/security")
         cmd.args = ["find-generic-password", "-s", p.keychain_service.clone(), "-w"]
         cmd.timeout_ns = 20000000000
         let out = std.sys.Process.run(cmd) catch {
-            std.sys.IoError { .. } | std.sys.Nonzero { .. } => fail Problem { message: "could not read the token from Keychain" },
+            std.sys.IoError { .. } | std.sys.Nonzero { .. } => fail Problem { message: "${p.name}: could not read the token from Keychain" },
         }
         out.stdout
     } else {
         std.sys.Fs.read_text(p.token_file) catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => fail Problem { message: "could not read token_file" },
+            std.sys.IoError { .. } | std.Malformed { .. } => fail Problem { message: "${p.name}: could not read token_file" },
         }
     }
     let token = raw.trim()
-    if token.is_empty() { fail Problem { message: "the token is empty" } }
+    if token.is_empty() { fail Problem { message: "${p.name}: the token is empty" } }
     let token_bytes: [u8] = token
     for b in token_bytes {
         let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
             || b == '-' || b == '_' || b == '.'
-        if !ok { fail Problem { message: "the token has unexpected characters" } }
+        if !ok { fail Problem { message: "${p.name}: the token has unexpected characters" } }
     }
     token
 }
