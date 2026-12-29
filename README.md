@@ -2,7 +2,36 @@
 
 A proof-of-concept MCP server for Mattermost, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. It calls the normal Mattermost REST API with a personal access token, so Mattermost's own permissions still apply. You read as yourself, and choose which of your accounts each post comes from. It was written from the public API and uses no Mattermost code.
 
-**Not for production.** Blood is pre-alpha.
+**Not for production.** Blood is pre-alpha, and this is an experiment. Read [Token risks](#token-risks) before you save a token.
+
+## Where it runs
+
+On your own computer. Claude Code (or another MCP client) starts it as a local program and stops it when it's done. It has no web address and opens no network port, so nobody else can connect to it. It calls your Mattermost server over HTTPS.
+
+Everyone who uses it runs their own copy, with their own tokens, policy file and audit log. It can't be hosted for other people: it has no network transport and no way to tell one user from another.
+
+## Token risks
+
+**Don't use a system administrator's token.** Mattermost personal access tokens can't be limited to certain actions or channels. A token can do everything its account can do, so an administrator's token can typically:
+
+- read private channels the administrator never joined
+- change server settings
+- create, change and deactivate accounts, and reset passwords
+- grant roles, including administrator
+
+This server never does those things. **But the token can, and this server is not what protects it.** The policy file limits calls made *through* the server. Anything that gets the token itself can skip the server and call Mattermost directly.
+
+On your machine, that includes your AI agent. An agent with shell access runs as you, so it can read a Keychain item saved as described below, or a token file, without asking you. A malicious message, web page or repository that takes over the agent could do the same.
+
+So:
+
+1. **If your account is an administrator, move that role to a separate account first.** Use this server only with an ordinary account, and don't make a token for the administrator account.
+2. **Give bots the least they need.** Avoid roles such as `system_post_all`, which lets a bot post in channels it hasn't joined.
+3. **Never share a token.** Whoever holds it is that account. Use only your own account and bots you own.
+4. **Never paste a token** into a chat, an issue, a command's arguments or a file in this repo.
+5. **Revoke it** in Mattermost (your own under **Profile > Security > Personal Access Tokens**, a bot's under **Integrations > Bot Accounts**) when you stop using it, or if you think it leaked. Don't count on it expiring by itself.
+
+If an administrator's token may have leaked, revoke it, then check for new accounts, tokens, role changes and integrations. Revoking the token doesn't undo what was done with it.
 
 ## Tools
 
@@ -13,10 +42,29 @@ A proof-of-concept MCP server for Mattermost, written in [Blood](https://github.
 
 ## Set up
 
-1. Build: `blood build mattermcp.main -o bin/mattermcp`
-2. Copy `policy.example.json` to `policy.json` and edit it. Every field is required.
-3. Save a token for each identity, pasting it when asked: `security add-generic-password -a my-bot -s mattermcp-my-bot -w`
-4. Add it to Claude Code: `claude mcp add mattermost -- "$PWD/bin/mattermcp" "$PWD/policy.json"`
+You need:
+
+- an Apple Silicon Mac with macOS 15 or later, and Apple's Command Line Tools (`xcode-select --install`). Linux may work with `token_file`, but is untested
+- [Blood](https://github.com/anomalyco/blood) 0.0.26. Other versions may not build this
+- a Mattermost personal access token for each account. An administrator has to turn these on, and by default only administrators can create them, so you may need to ask for permission
+
+There are no prebuilt binaries. Then:
+
+1. Build it:
+   ```sh
+   blood build mattermcp.main -o bin/mattermcp
+   ```
+2. Copy `policy.example.json` to `policy.json` and edit it. Every field is required. Git ignores `policy.json`.
+3. Save a token for each identity. This asks for the token, so it stays out of your shell history. Run it again to replace one:
+   ```sh
+   security add-generic-password -U -a my-bot -s mattermcp-my-bot -w
+   ```
+4. Add it to Claude Code, then restart Claude Code:
+   ```sh
+   claude mcp add mattermost -- "$PWD/bin/mattermcp" "$PWD/policy.json"
+   ```
+
+Start with one test channel. Keep your client's approval prompt on for `create_post`: it's the only point where a person sees a message before it goes out. Restart the client after you change the policy or rebuild.
 
 ## Identities
 
@@ -29,7 +77,9 @@ Each entry in `identities` is a Mattermost account you control: yourself, or a b
 
 At startup the server checks that each token belongs to the named account, and stops if a bot belongs to someone other than `read_as`. If `read_as` isn't allowed to look up the bot's owner, it prints a note and carries on. To post, both `read_as` and the posting account must be in the channel.
 
-**Off switch:** empty every `post_channels` and restart the client, or revoke the token in Mattermost.
+The policy protects you from your own agent. It isn't a way to control other people: everyone can edit their own copy. Mattermost's permissions are what limit each person.
+
+**Off switch:** empty every `post_channels` and restart the client, or revoke the tokens in Mattermost.
 
 ## Test
 
@@ -46,10 +96,21 @@ At startup the server checks that each token belongs to the named account, and s
 
 Measured against the agent design precepts:
 
-- **Same user (3, 4):** the agent's shell runs as you, so it could read the Keychain item, edit the policy or edit the log. Fixing this means running the server under another account or on another machine.
+- **Same user (3, 4):** the agent's shell runs as you, so it could read the tokens, edit the policy or edit the log. See [Token risks](#token-risks). Fixing this means running the server under another account or on another machine.
 - **Approval (7, 11):** the server doesn't ask a person before posting. It relies on the client's tool prompt.
-- **Post limit (6):** two servers running at once could each pass the check and go one over. Reads have no limit.
+- **Post limit (6):** two servers running at once could each pass the check and go one over. Each machine counts separately. Reads have no limit.
 - **Attribution:** a post sent as you looks the same as one you typed. Only the audit log tells them apart.
 - **Undo (7):** there is no delete tool. Delete posts in Mattermost.
+- **Bot ownership:** if Mattermost won't say who owns a bot, the server prints a note and carries on.
 - **Prompt injection:** posts are labelled as untrusted, but a label doesn't stop a model from obeying them. The policy is the real control.
 - **Log contents:** the audit log holds the full text of posts and searches, and isn't rotated.
+
+## Sharing it with a team
+
+Separate copies suit a few technical people. A whole team would need a hosted version, which doesn't exist yet:
+
+- one server, with one policy that users can't edit
+- each person approves access through their existing Mattermost login (OAuth), so nobody handles a token
+- tokens stay on the server, out of reach of agents on people's computers
+
+Mattermost offers only one OAuth scope, `user`, so those tokens would also carry the person's full access. The server would have to store them safely, and administrators should still use a separate account. Blood's own TLS and cryptography shouldn't be used for this; put a proven web server in front.
