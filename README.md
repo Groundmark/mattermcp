@@ -105,6 +105,20 @@ Measured against the agent design precepts:
 - **Prompt injection:** posts are labelled as untrusted, but a label doesn't stop a model from obeying them. The policy is the real control.
 - **Log contents:** the audit log holds the full text of posts and searches, and isn't rotated.
 
+## Roadmap
+
+**Now:** a local proof of concept that each person builds and runs for themselves.
+
+**Next, if there's demand and time:** a [hosted version](#sharing-it-with-a-team) for the whole team. The path is clear: the tools, policy checks and audit log can carry over. The new work is a network transport, sign-in through Mattermost, and safe storage for people's tokens.
+
+We're choosing to wait until:
+
+- **Blood settles.** It's pre-alpha, changes often, and its own docs advise against using its TLS and cryptography in production.
+- **Our hosting settles.** A service that holds everyone's tokens needs a stable home and someone to look after it.
+- **People ask for it.** Using the local version first will show whether it's worth running a service.
+
+There are no dates. If you'd use a hosted version, open an issue and say what for.
+
 ## Why there is no download
 
 A prebuilt binary would be easy to ship: it's one 1 MB file that needs nothing beyond what comes with macOS, and people wouldn't have to install a pre-alpha compiler. We've held off because:
