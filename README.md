@@ -1,3 +1,5 @@
+![MatterMCP: Of course we used Blood](assets/banner.png)
+
 # mattermcp
 
 A proof-of-concept MCP server for Mattermost, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. It calls the normal Mattermost REST API with a personal access token, so Mattermost's own permissions still apply. You read as yourself, and choose which of your accounts each post comes from. It was written from the public API and uses no Mattermost code.
