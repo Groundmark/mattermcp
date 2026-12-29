@@ -1,0 +1,90 @@
+/// The human-owned policy file, and the pure checks made against it.
+namespace mattermcp
+
+/// A refusal or failure whose message is safe to show to the model.
+@derive(Show)
+pub struct Problem {
+    pub message: str
+}
+
+/// Every field is required, so an incomplete policy fails closed.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Policy {
+    pub server_url: str
+    pub team: str
+    pub keychain_service: str
+    pub token_file: str
+    pub read_channels: Vec<str>
+    pub post_channels: Vec<str>
+    pub max_posts_per_hour: u64
+    pub audit_log: str
+}
+
+/// Parses and validates a policy.
+pub fn Policy.parse(text: str) -> Policy fails { Problem } {
+    let p = std.json.decode<Policy>(text) catch {
+        std.json.Bad { .. } => fail Problem { message: "policy is not valid (all fields are required, no extras)" },
+    }
+    if !url_ok(p.server_url) {
+        fail Problem { message: "server_url must be https:// (http:// only for 127.0.0.1), with no quotes, spaces or trailing slash" }
+    }
+    if !name_ok(p.team) { fail Problem { message: "team must be a URL name like my-team" } }
+    if p.audit_log.is_empty() { fail Problem { message: "audit_log is required" } }
+    if p.keychain_service.is_empty() == p.token_file.is_empty() {
+        fail Problem { message: "set exactly one of keychain_service and token_file" }
+    }
+    p
+}
+
+/// `*` means every channel the account has joined. Direct messages are never included.
+pub fn Policy.can_read(p: Policy, channel: str) -> bool {
+    p.read_channels.contains("*") || p.read_channels.contains(channel)
+}
+
+/// Posting has no wildcard: each channel is named.
+pub fn Policy.can_post(p: Policy, channel: str) -> bool {
+    channel != "*" && p.post_channels.contains(channel)
+}
+
+pub fn url_ok(url: str) -> bool {
+    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:")) { return false }
+    if url.ends_with("/") { return false }
+    let url_bytes: [u8] = url
+    for b in url_bytes {
+        if b <= ' ' || b == '"' || b == '\\' || b == '@' || b == '?' || b == '#' || b > '~' { return false }
+    }
+    true
+}
+
+/// A Mattermost team or channel URL name.
+pub fn name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    let name_bytes: [u8] = name
+    for b in name_bytes {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok { return false }
+    }
+    name != "." && name != ".."
+}
+
+/// A 26-character Mattermost id, checked before it goes in a URL path.
+pub fn id_ok(id: str) -> bool {
+    if id.len() != 26 { return false }
+    let id_bytes: [u8] = id
+    for b in id_bytes {
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) { return false }
+    }
+    true
+}
+
+/// Whether a message would notify a whole channel.
+pub fn mentions_everyone(message: str) -> bool {
+    let lower = std.bytes.Bytes.new()
+    let message_bytes: [u8] = message
+    for b in message_bytes {
+        lower.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    let text = lower.into_str_lossy()
+    text.contains("@all") || text.contains("@channel") || text.contains("@here")
+}

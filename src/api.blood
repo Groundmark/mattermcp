@@ -1,0 +1,132 @@
+/// Mattermost REST calls through the system curl, which owns TLS.
+namespace mattermcp
+
+const MAX_RESPONSE_BYTES: u64 = 4194304
+
+/// A signed-in connection. The token goes only to curl's stdin.
+pub struct Client {
+    base: str
+    token: std.Redacted<str>
+}
+
+pub fn Client.new(move base: str, move token: str) -> Client {
+    Client { base, token: std.Redacted.new<str>(token) }
+}
+
+/// Reads the token from the macOS Keychain or a file.
+pub fn load_token(p: Policy) -> str needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    let raw = if p.token_file.is_empty() {
+        let cmd = std.sys.command("/usr/bin/security")
+        cmd.args = ["find-generic-password", "-s", p.keychain_service.clone(), "-w"]
+        cmd.timeout_ns = 20000000000
+        let out = std.sys.Process.run(cmd) catch {
+            std.sys.IoError { .. } | std.sys.Nonzero { .. } => fail Problem { message: "could not read the token from Keychain" },
+        }
+        out.stdout
+    } else {
+        std.sys.Fs.read_text(p.token_file) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => fail Problem { message: "could not read token_file" },
+        }
+    }
+    let token = raw.trim()
+    if token.is_empty() { fail Problem { message: "the token is empty" } }
+    let token_bytes: [u8] = token
+    for b in token_bytes {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.'
+        if !ok { fail Problem { message: "the token has unexpected characters" } }
+    }
+    token
+}
+
+/// Quotes a value for a curl config file.
+pub fn curl_quote(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    let value_bytes: [u8] = value
+    for b in value_bytes {
+        if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else {
+            if b == '"' || b == '\\' { out.push_byte('\\') }
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    out.into_str_lossy()
+}
+
+fn curl_config(c: Client, path: str, body: Option<str>) -> str {
+    let url = curl_quote("${c.base}/api/v4$path")
+    let auth = curl_quote("Authorization: Bearer ${c.token.expose()}")
+    let proto = if c.base.starts_with("https://") { "=https" } else { "=http" }
+    let text = "url = $url\nheader = $auth\nproto = \"$proto\"\n"
+    if body is .Some(data) {
+        text.push("header = \"Content-Type: application/json\"\ndata-raw = ")
+        text.push(curl_quote(data))
+        text.push("\n")
+    }
+    text
+}
+
+fn call(c: Client, path: str, body: Option<str>) -> std.json.Value needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.args = ["--disable", "--silent", "--noproxy", "127.0.0.1", "--max-time", "20",
+        "--max-filesize", "4194304", "--write-out", "\n%{http_code}", "--config", "-"]
+    cmd.timeout_ns = 30000000000
+    let raw = exchange(cmd, curl_config(c, path, body)) catch {
+        std.sys.IoError { .. } => fail Problem { message: "could not reach Mattermost" },
+    }
+    let cut = raw.len()
+    while cut > 0 && raw.byte(cut - 1) != '\n' { cut -= 1 }
+    if cut == 0 { fail Problem { message: "no response from Mattermost" } }
+    let status = raw[cut..raw.len()]
+    if !(status == "200" || status == "201") {
+        fail Problem { message: "Mattermost request failed (HTTP $status)" }
+    }
+    std.json.Value.parse(raw[0..cut - 1]) catch {
+        std.json.Bad { .. } => fail Problem { message: "Mattermost sent invalid JSON" },
+    }
+}
+
+/// Runs `cmd`, feeding it `input`, and returns its stdout. A nonzero exit is a failure, so a
+/// response that was cut short is never treated as complete.
+fn exchange(cmd: std.sys.Command, input: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null,
+        own_group: true, reset_sigpipe: true, detached: false,
+    })?
+    let out = pump(mut child, input) catch {
+        err => {
+            child.abort()
+            fail err
+        }
+    }
+    let status = child.wait()?
+    if status is .Code(code) {
+        if code == 0 { return out }
+    }
+    fail std.sys.IoError { kind: .Invalid, path: "curl" }
+}
+
+fn pump(mut child: std.sys.IoChild, input: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(input)?
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_some(mut out)?
+        if n == 0 { break }
+        if out.len() > MAX_RESPONSE_BYTES { fail std.sys.IoError { kind: .Invalid, path: "curl" } }
+    }
+    out.into_str_lossy()
+}
+
+pub fn Client.get(c: Client, path: str) -> std.json.Value needs { std.sys.Process } fails { Problem } {
+    call(c, path, .None)?
+}
+
+pub fn Client.post(c: Client, path: str, body: str) -> std.json.Value needs { std.sys.Process } fails { Problem } {
+    call(c, path, .Some(body.clone()))?
+}

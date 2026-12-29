@@ -1,0 +1,55 @@
+/// Append-only record of every tool decision, written by the server.
+namespace mattermcp
+
+@derive(std.Json)
+pub struct Entry {
+    pub at: u64
+    pub tool: str
+    pub decision: str
+    pub channel: str
+    pub detail: str
+}
+
+fn now_s() -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.wall().ns / 1000000000).to_u64()
+}
+
+/// Appends one line. The caller must not act if this fails.
+pub fn record(p: Policy, tool: str, decision: str, channel: str, detail: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { Problem } {
+    let entry = Entry {
+        at: now_s(), tool: tool.clone(), decision: decision.clone(),
+        channel: channel.clone(), detail: detail.clone(),
+    }
+    let line = std.json.encode<Entry>(entry)
+    line.push("\n")
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p.audit_log), .Append, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, line)?
+    } catch {
+        std.sys.IoError { .. } => fail Problem { message: "could not write the audit log, so nothing was done" },
+    }
+}
+
+/// Posts allowed in the last hour. An unreadable log is an error, not zero.
+pub fn posts_last_hour(p: Policy) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Problem } {
+    try {
+        if !std.sys.Fs.exists(p.audit_log)? { return 0 }
+        let text = std.sys.Fs.read_text(p.audit_log)?
+        count_posts(text, now_s())?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } =>
+            fail Problem { message: "could not read the audit log to check the post limit" },
+    }
+}
+
+pub fn count_posts(log: str, now: u64) -> u64 fails { std.json.Bad } {
+    let n: u64 = 0
+    for line in log.lines() {
+        if line.is_empty() { continue }
+        let e = std.json.decode<Entry>(line)?
+        if e.tool == "create_post" && e.decision == "allowed" && e.at + 3600 > now { n += 1 }
+    }
+    n
+}

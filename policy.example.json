@@ -1,0 +1,10 @@
+{
+  "server_url": "https://mattermost.example.com",
+  "team": "my-team",
+  "keychain_service": "mattermcp-test",
+  "token_file": "",
+  "read_channels": ["mcp-sandbox"],
+  "post_channels": [],
+  "max_posts_per_hour": 10,
+  "audit_log": "/absolute/path/to/audit.jsonl"
+}
