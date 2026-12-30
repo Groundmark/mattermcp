@@ -56,7 +56,7 @@ struct ReadChannelArgs { channel: str, limit: Option<u64> = .None }
 struct ReadThreadArgs { post_id: str }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-struct SearchArgs { terms: str }
+struct SearchArgs { terms: str, channel: Option<str> = .None }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 struct CreateArgs { post_as: str, channel: str, message: str, thread_id: Option<str> = .None }
@@ -135,8 +135,8 @@ fn readable(s: Server) -> Vec<Channel> needs { std.sys.Process } fails { Problem
         }
         return out
     }
-    for name in s.policy.read_channels {
-        if named(s, name)? is .Some(c) {
+    for id in s.policy.read_channels {
+        if lookup(s, "/channels/$id")? is .Some(c) {
             if name_of(out, c.id).is_empty() { out.push(c.clone()) }
         }
     }
@@ -148,7 +148,7 @@ fn allowed(s: Server, v: std.json.Value) -> Option<Channel> {
     let kind = text_at(v, "type")
     let name = text_at(v, "name")
     let id = text_at(v, "id")
-    if !((kind == "O" || kind == "P") && id_ok(id) && s.policy.can_read(name)) { return .None }
+    if !((kind == "O" || kind == "P") && id_ok(id) && s.policy.can_read(id)) { return .None }
     .Some(Channel { id, name, display: text_at(v, "display_name"), kind })
 }
 
@@ -170,7 +170,7 @@ fn joined(client: Client, channel_id: str) -> bool needs { std.sys.Process } fai
 
 fn named(s: Server, name: str) -> Option<Channel> needs { std.sys.Process } fails { Problem } {
     // The name may come from the model, and goes in a URL path.
-    if !name_ok(name) || !s.policy.can_read(name) { return .None }
+    if !name_ok(name) { return .None }
     let .Some(c) = lookup(s, "/teams/${s.team_id}/channels/name/$name")? else { return .None }
     if c.name != name { return .None }
     .Some(c)
@@ -272,7 +272,7 @@ fn list_channels(s: Server) -> str needs { std.sys.Process } fails { Problem } {
     let out: Vec<ChannelOut> = []
     for c in readable(s)? {
         let can_post_as: Vec<str> = []
-        for i in s.policy.identities { if i.can_post(c.name) { can_post_as.push(i.name.clone()) } }
+        for i in s.policy.identities { if i.can_post(c.id) { can_post_as.push(i.name.clone()) } }
         out.push(ChannelOut {
             name: c.name.clone(), display_name: c.display.clone(), private: c.kind == "P", can_post_as,
         })
@@ -284,14 +284,14 @@ fn list_channels(s: Server) -> str needs { std.sys.Process } fails { Problem } {
 
 fn create_post(s: Server, a: CreateArgs) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Problem } {
-    if !identity(s.policy, a.post_as)?.can_post(a.channel) {
-        fail Problem { message: "the policy does not allow ${a.post_as} to post in that channel" }
-    }
     if a.message.trim().is_empty() { fail Problem { message: "the message is empty" } }
     if a.message.len() > 16000 { fail Problem { message: "the message is too long" } }
     if mentions_everyone(a.message) { fail Problem { message: "@all, @channel and @here are not allowed" } }
     // The reader must be in the channel, and so must the poster: some bots can post anywhere.
     let channel = by_name(s, a.channel)?
+    if !identity(s.policy, a.post_as)?.can_post(channel.id) {
+        fail Problem { message: "the policy does not allow ${a.post_as} to post in that channel" }
+    }
     let poster = account(s.accounts, a.post_as)?
     if !joined(poster.client, channel.id)? {
         fail Problem { message: "${a.post_as} is not a member of that channel" }
@@ -356,9 +356,20 @@ fn dispatch(s: Server, name: str, args: str) -> str
     if name == "search_posts" {
         let a = std.json.decode<SearchArgs>(args) catch { e => fail bad_args(e) }
         if a.terms.trim().is_empty() { fail Problem { message: "terms is empty" } }
-        let channels = readable(s)?
-        record(s.policy, name, "allowed", "", a.terms, s.policy.read_as)?
-        let body = std.json.encode<SearchBody>(SearchBody { terms: a.terms.clone(), is_or_search: false })
+        if names_channel(a.terms) {
+            fail Problem { message: "in: and channel: are not allowed in terms. To search one channel, use the channel argument" }
+        }
+        let channels: Vec<Channel> = []
+        if a.channel is .Some(c) { channels.push(by_name(s, c)?) } else { channels = readable(s)? }
+        record(s.policy, name, "allowed", a.channel ?? "", a.terms, s.policy.read_as)?
+        // Scoped before it is sent: matches the policy hides would still use up places in the results.
+        let terms = ""
+        for c in channels { if name_ok(c.name) { terms.push("in:${c.name} ") } }
+        if terms.is_empty() || !searchable(a.terms) {
+            return std.json.encode<PostsOut>(PostsOut { notice: UNTRUSTED, posts: [] })
+        }
+        terms.push(a.terms)
+        let body = std.json.encode<SearchBody>(SearchBody { terms, is_or_search: false })
         return posts_out(s, reader(s)?.client.post("/teams/${s.team_id}/posts/search", body)?, channels)?
     }
     if name == "create_post" {
@@ -398,8 +409,8 @@ pub fn catalog(p: Policy) -> mcp.Catalog fails { mcp.Error } {
             r#"{"type":"object","properties":{"channel":{"type":"string","description":"Channel name from list_channels"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":30}},"required":["channel"],"additionalProperties":false}"#, true)?,
         tool("read_thread", "Read a whole thread, given the id of any post in it.",
             r#"{"type":"object","properties":{"post_id":{"type":"string"}},"required":["post_id"],"additionalProperties":false}"#, true)?,
-        tool("search_posts", "Search posts in the channels you can use. Supports Mattermost modifiers such as from: and in:.",
-            r#"{"type":"object","properties":{"terms":{"type":"string"}},"required":["terms"],"additionalProperties":false}"#, true)?,
+        tool("search_posts", "Search posts in the channels you can use, or in one of them. Supports Mattermost modifiers such as from: and before:, but not in:.",
+            r#"{"type":"object","properties":{"terms":{"type":"string"},"channel":{"type":"string","description":"Channel name from list_channels. Leave out to search them all"}},"required":["terms"],"additionalProperties":false}"#, true)?,
     ]
     let posters = p.posters()
     if !posters.is_empty() {

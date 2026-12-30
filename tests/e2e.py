@@ -53,7 +53,12 @@ class Fake(BaseHTTPRequestHandler):
             sel = [p for p in s.posts if p["channel_id"] == c]
         elif path.endswith("/thread"):
             sel = [p for p in s.posts if path.split("/")[2] in (p["id"], p["root_id"])]
-        elif path.endswith("/posts/search"): sel = s.posts
+        elif path.endswith("/posts/search"):
+            # Like the real server: in: means any of these, and only the newest matches come back.
+            words = body["terms"].split()
+            names = [w[3:] for w in words if w.startswith("in:")]
+            found = [c["id"] for c in s.channels if c["name"] in names]
+            sel = [p for p in s.posts if not names or p["channel_id"] in found][-60:]
         elif path.startswith("/posts/"): return self.reply(posts.get(path.split("/")[2], {}))
         elif path == "/posts":
             return self.reply({"id": i("n"), **body}, 201)
@@ -95,7 +100,7 @@ class E2E(unittest.TestCase):
 
     def policy(self, **kw):
         p = dict(server_url=f"http://127.0.0.1:{self.srv.server_port}", team="team", read_as="alice",
-                 identities=[self.ident("alice", "sandbox"), self.ident("helper", "sandbox")], read_channels=["sandbox"],
+                 identities=[self.ident("alice", SANDBOX), self.ident("helper", SANDBOX)], read_channels=[SANDBOX],
                  max_posts_per_hour=2, audit_log=self.path("audit.jsonl"), allow_http_loopback=True)
         p.update(kw)
         with open(self.path("policy.json"), "w") as f: json.dump({k: v for k, v in p.items() if v is not None}, f)
@@ -197,7 +202,7 @@ class E2E(unittest.TestCase):
 
     # Attacks
     def test_account_must_be_chosen_and_allowed(self):
-        self.policy(identities=[self.ident("alice"), self.ident("helper", "sandbox")])
+        self.policy(identities=[self.ident("alice"), self.ident("helper", SANDBOX)])
         m = {"channel": "sandbox", "message": "x"}
         self.refused(("create_post", {**m}), ("create_post", {**m, "post_as": "alice"}),
                      ("create_post", {**m, "post_as": "stranger"}), ("create_post", {**m, "post_as": ""}))
@@ -207,14 +212,14 @@ class E2E(unittest.TestCase):
         self.assertIn("post_as", t["inputSchema"]["required"])
 
     def test_both_accounts_must_be_in_the_channel(self):
-        self.policy(read_channels=["*"], identities=[self.ident("alice", "secret"), self.ident("helper", "secret", "sandbox")])
+        self.policy(read_channels=["*"], identities=[self.ident("alice", SECRET), self.ident("helper", SECRET, SANDBOX)])
         self.refused(("create_post", {"post_as": "helper", "channel": "secret", "message": "x"}))
         os.remove(self.path("audit.jsonl")); self.srv.joined["alice"] = set()
         self.refused(("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x"}))
 
     def test_mislabelled_or_borrowed_accounts_stop_startup(self):
-        for ids in ([self.ident("alice"), self.ident("helper", "sandbox", token="alice")],
-                    [self.ident("alice"), self.ident("stranger", "sandbox")]):
+        for ids in ([self.ident("alice"), self.ident("helper", SANDBOX, token="alice")],
+                    [self.ident("alice"), self.ident("stranger", SANDBOX)]):
             self.policy(identities=ids); self.rpc()
             self.assertEqual((self.out.returncode, self.out.stdout), (1, ""))
 
@@ -235,7 +240,7 @@ class E2E(unittest.TestCase):
         self.assertTrue("error" in r or r["result"].get("isError"), r); self.assertEqual(self.sent(), [])
 
     def test_out_of_policy(self):
-        self.policy(read_channels=["sandbox"])
+        self.policy(read_channels=[SANDBOX])
         self.refused(("read_channel", {"channel": "secret"}), ("read_thread", {"post_id": P3}),
                      ("create_post", {"post_as": "helper", "channel": "secret", "message": "x"}),
                      ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x", "thread_id": P3}))
@@ -261,7 +266,7 @@ class E2E(unittest.TestCase):
         calls = [("list_channels", {}), ("read_channel", {"channel": "sandbox"}), ("read_thread", {"post_id": P2}),
                  ("search_posts", {"terms": "x"}), ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x"})]
         listing = lambda: [p for m, p, b, w in self.srv.seen if p.startswith("/users/me/teams/")]
-        for read, names, listings in ((["sandbox"], ["sandbox"], 0), (["*"], ["sandbox", "secret"], 2)):
+        for read, names, listings in (([SANDBOX], ["sandbox"], 0), (["*"], ["sandbox", "secret"], 2)):
             self.policy(read_channels=read); self.srv.seen.clear()
             rs = self.call(*calls)
             self.assertEqual([r[0] for r in rs], [True] * 5, rs)
@@ -276,12 +281,57 @@ class E2E(unittest.TestCase):
         ids = {i("4"): other, i("5"): old, i("6"): public, i("7"): DM}
         self.srv.posts += [post(p, c, "TOPSECRET") for p, c in ids.items()]
         names = ["other", "old", "public", f"{HELPER}__{ALICE}", "../../../users/me", "sandbox/../secret", "sandbox?x=", ""]
-        for read in (["*"], names):
+        for read in (["*"], [other, old, public, DM]):
             self.policy(read_channels=read); self.srv.seen.clear()
             self.refused(*[("read_channel", {"channel": n}) for n in names], *[("read_thread", {"post_id": p}) for p in ids])
             os.remove(self.path("audit.jsonl"))
             self.assertFalse([p for m, p, b, w in self.srv.seen if ".." in p or "?" in p or p.endswith("/name/")])
             self.assertFalse([p for m, p, b, w in self.srv.seen if p.endswith("/posts") or p.endswith("/thread")])
+
+    def test_a_channel_that_takes_an_allowed_name_is_refused(self):
+        for read in ([SANDBOX], ["*"]):
+            for still_joined in (True, False):
+                self.policy(read_channels=read)
+                self.srv.channels = [channel(SANDBOX, "renamed", "P"), channel(SECRET, "sandbox", "P")]
+                self.srv.joined = {n: {SECRET} | ({SANDBOX} if still_joined else set()) for n in TOKENS}
+                calls = [("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x"})]
+                if read != ["*"]: calls += [("read_channel", {"channel": "sandbox"}), ("read_thread", {"post_id": P3}),
+                                            ("search_posts", {"terms": "x", "channel": "sandbox"})]
+                self.refused(*calls)
+                os.remove(self.path("audit.jsonl"))
+
+    def test_a_renamed_channel_stays_allowed(self):
+        self.policy(); self.srv.channels = [channel(SANDBOX, "renamed", "P")]
+        a, b, c = self.call(("list_channels", {}), ("read_channel", {"channel": "renamed"}),
+                            ("create_post", {"post_as": "helper", "channel": "renamed", "message": "x"}))
+        self.assertEqual([(x["name"], x["can_post_as"]) for x in json.loads(a[1])["channels"]], [("renamed", ["alice", "helper"])])
+        self.assertTrue(b[0] and c[0], (b, c)); self.assertEqual(self.sent()[0]["channel_id"], SANDBOX)
+
+    def searches(self): return [b["terms"] for m, p, b, w in self.srv.seen if p.endswith("/posts/search")]
+
+    def test_hidden_matches_do_not_crowd_out_results(self):
+        self.srv.posts += [post(f"{n:026}", DM, "TOPSECRET") for n in range(60)]
+        for read, scope in (([SANDBOX], "in:sandbox x"), (["*"], "in:sandbox in:secret x")):
+            self.policy(read_channels=read); self.srv.seen.clear()
+            r, = self.call(("search_posts", {"terms": "x"}))
+            self.assertEqual([p["message"] for p in json.loads(r[1])["posts"]][:2], ["hello", "a reply"])
+            self.assertEqual(self.searches(), [scope])
+        self.srv.seen.clear(); r, = self.call(("search_posts", {"terms": "x from:", "channel": "sandbox"}))
+        self.assertEqual([p["message"] for p in json.loads(r[1])["posts"]], ["hello", "a reply"])
+        self.assertEqual(self.searches(), ["in:sandbox x from:"])
+
+    def test_search_cannot_leave_the_policy(self):
+        self.policy()
+        self.refused(*[("search_posts", {"terms": t}) for t in ("in:secret x", "x IN:secret", "x\u00a0in:secret", "channel: secret", '"x"in:secret', "in:sandbox")],
+                     ("search_posts", {"terms": "x", "channel": "secret"}), ("search_posts", {"terms": "x", "channel": "sandbox in:secret"}))
+        self.assertEqual(self.searches(), [])
+
+    def test_searches_that_cannot_match_are_not_sent(self):
+        self.policy()
+        rs = self.call(*[("search_posts", {"terms": t}) for t in ("#", "???", "\U0001f44d", "->")])
+        self.assertEqual([(ok, json.loads(x)["posts"]) for ok, x in rs], [(True, [])] * 4)
+        self.srv.joined["alice"] = set(); r, = self.call(("search_posts", {"terms": "x"}))
+        self.assertEqual(json.loads(r[1])["posts"], []); self.assertEqual(self.searches(), [])
 
     def test_limit_survives_restart(self):
         self.policy()
@@ -311,7 +361,7 @@ class E2E(unittest.TestCase):
 
     def test_bad_policy_stops_startup(self):
         for kw in ({"max_posts_per_hour": None}, {"extra": 1}, {"server_url": "http://example.com"},
-                   {"read_as": "nobody"}, {"identities": []}, {"identities": [self.ident("alice"), self.ident("alice")]},
+                   {"read_as": "nobody"}, {"read_channels": ["sandbox"]}, {"identities": [self.ident("alice", "sandbox")]}, {"identities": []}, {"identities": [self.ident("alice"), self.ident("alice")]},
                    {"identities": [self.ident("alice", token="nope")]}, {"identities": [self.ident("alice", extra=1)]},
                    {"identities": [{**self.ident("alice"), "keychain_service": "both"}]}):
             self.policy(**kw); self.rpc()

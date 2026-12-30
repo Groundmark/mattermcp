@@ -17,9 +17,9 @@ pub struct Identity {
     pub post_channels: Vec<str>
 }
 
-/// Posting has no wildcard: each channel is named.
-pub fn Identity.can_post(i: Identity, channel: str) -> bool {
-    channel != "*" && i.post_channels.contains(channel)
+/// Takes a channel id. Posting has no wildcard: each channel is listed.
+pub fn Identity.can_post(i: Identity, id: str) -> bool {
+    id != "*" && i.post_channels.contains(id)
 }
 
 /// Every field but `allow_http_loopback` is required, so an incomplete policy fails closed.
@@ -56,15 +56,26 @@ pub fn Policy.parse(text: str) -> Policy fails { Problem } {
         if i.keychain_service.is_empty() == i.token_file.is_empty() {
             fail Problem { message: "identity ${i.name}: set exactly one of keychain_service and token_file" }
         }
+        check_channels(i.post_channels, "${i.name}: post_channels")?
         names.push(i.name.clone())
     }
+    check_channels(p.read_channels, "read_channels")?
     if !names.contains(p.read_as) { fail Problem { message: "read_as must name one of the identities" } }
     p
 }
 
-/// `*` means every channel the account has joined. Direct messages are never included.
-pub fn Policy.can_read(p: Policy, channel: str) -> bool {
-    p.read_channels.contains("*") || p.read_channels.contains(channel)
+/// Channels are listed by id because a name can be moved to another channel.
+fn check_channels(channels: [str], field: str) fails { Problem } {
+    for c in channels {
+        if c != "*" && !id_ok(c) {
+            fail Problem { message: "$field must list channel ids, not names. In Mattermost, open the channel's menu and choose View Info to find its id" }
+        }
+    }
+}
+
+/// Takes a channel id. `*` means every channel the account has joined. Direct messages are never included.
+pub fn Policy.can_read(p: Policy, id: str) -> bool {
+    p.read_channels.contains("*") || p.read_channels.contains(id)
 }
 
 /// Names of the identities that may post in at least one channel.
@@ -104,6 +115,30 @@ pub fn id_ok(id: str) -> bool {
         if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) { return false }
     }
     true
+}
+
+/// Whether search terms hold an `in:` or `channel:` modifier, which could widen a search past the
+/// policy. Mattermost needs one to start a word; this also catches any that follow punctuation.
+pub fn names_channel(terms: str) -> bool {
+    let lower = terms.ascii_lower_str()
+    let bytes: [u8] = lower
+    for i in 0..bytes.len() {
+        let rest = bytes[i..bytes.len()]
+        if !(rest.starts_with(b"in:") || rest.starts_with(b"channel:")) { continue }
+        if i == 0 { return true }
+        let before = bytes[i - 1]
+        if !((before >= 'a' && before <= 'z') || (before >= '0' && before <= '9')) { return true }
+    }
+    false
+}
+
+/// Whether search terms hold a letter or digit. Mattermost ignores terms without one, and a search
+/// that is left with only our `in:` would list every post.
+pub fn searchable(terms: str) -> bool {
+    for c in terms.chars() {
+        if (c >= 48 && c <= 57) || std.text.is_alphabetic(c) { return true }
+    }
+    false
 }
 
 /// Whether a message would notify a whole channel. Mattermost looks for mentions after Markdown has

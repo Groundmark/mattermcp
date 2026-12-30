@@ -105,3 +105,26 @@ test "channel lists are cut down wherever the chunks split" {
         assert out.to_str()? == want
     }
 }
+
+test "search terms cannot name a channel" {
+    for terms in ["in:x", "IN:x", "a channel:x", "in: x", "a\u{a0}in:x", "\"a\"in:x", "-in:x", "~in:x", "\u{3000}Channel:x"] { assert names_channel(terms) }
+    for terms in ["plugin:x", "from:alice", "in x", "main:", "in", ""] { assert !names_channel(terms) }
+}
+
+test "searches need a letter or digit" {
+    for terms in ["x", "#1", "\u{e9}", "\u{65e5}\u{672c}", "from:alice"] { assert searchable(terms) }
+    for terms in ["", "#", "???", "->", "\u{1f44d}", "\u{b2}", "\u{663}"] { assert !searchable(terms) }
+}
+
+fn policy_ok(read: str, post: str) -> bool {
+    let text = r#"{"server_url":"https://x","team":"t","read_as":"a","max_posts_per_hour":1,"audit_log":"l","read_channels":["READ"],"identities":[{"name":"a","keychain_service":"k","token_file":"","post_channels":["POST"]}]}"#
+    try { let _ = Policy.parse(text.replace("READ", read).replace("POST", post))?; true } catch { Problem { .. } => false }
+}
+
+test "policies list channels by id" {
+    let id = "abcdefghijklmnopqrstuvwxyz"
+    assert policy_ok(id, id)
+    assert policy_ok("*", id)
+    assert !policy_ok("town-square", id)
+    assert !policy_ok(id, "town-square")
+}

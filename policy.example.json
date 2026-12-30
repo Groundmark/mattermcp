@@ -14,12 +14,12 @@
       "keychain_service": "mattermcp-my-bot",
       "token_file": "",
       "post_channels": [
-        "mcp-sandbox"
+        "channel-id-from-view-info"
       ]
     }
   ],
   "read_channels": [
-    "mcp-sandbox"
+    "channel-id-from-view-info"
   ],
   "max_posts_per_hour": 10,
   "audit_log": "/absolute/path/to/audit.jsonl"

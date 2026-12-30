@@ -62,6 +62,8 @@ There are no [prebuilt binaries](#why-there-is-no-download). Then:
    ```
 2. Copy `policy.example.json` to `policy.json` and edit it. Every field in it is required. Git ignores `policy.json`.
 
+   List channels by ID, not name. To find one in Mattermost, open the channel's menu and choose **View Info**.
+
    `server_url` must be `https://`. If you reach Mattermost through a local tunnel, use https with a trusted certificate there too. For testing only, adding `"allow_http_loopback": true` accepts `http://127.0.0.1:<port>`: whoever holds that port on your machine, including another user while your tunnel is down, is sent your tokens. The server prints a warning when it's used.
 3. Save a token for each identity. This asks for the token, so it stays out of your shell history. Run it again to replace one:
    ```sh
@@ -79,9 +81,11 @@ Start with one test channel. Keep your client's approval prompt on for `create_p
 Each entry in `identities` is a Mattermost account you control: yourself, or a bot you own. `name` is its username, without the @.
 
 - `read_as` names the identity whose access decides what can be read. Normally that is you.
-- `post_channels` lists where that identity may post. It has no wildcard; leave it empty for never.
+- `post_channels` lists the IDs of the channels where that identity may post. It has no wildcard; leave it empty for never.
 - Set exactly one of `keychain_service` and `token_file`.
-- `read_channels` may be `["*"]` for every channel `read_as` has joined. Direct messages are never included.
+- `read_channels` lists the IDs of the channels your agent may read. It may be `["*"]` for every channel `read_as` has joined. Direct messages are never included.
+
+The policy uses IDs because a channel's name can be changed, and another channel can then take it. The tools still take names.
 
 At startup the server checks that each token belongs to the named account, and stops if a bot belongs to someone other than `read_as`. If `read_as` isn't allowed to look up the bot's owner, it prints a note and carries on. To post, both `read_as` and the posting account must be in the channel.
 
@@ -109,6 +113,9 @@ The policy limits what your agent can do through this server. It isn't a way to 
 - **Undo:** there is no delete tool. Delete posts in Mattermost.
 - **Bot ownership:** if Mattermost won't say who owns a bot, the server prints a note and carries on.
 - **Prompt injection:** posts are labelled as untrusted, but a label doesn't stop a model from obeying them. The policy is the real control.
+- **Blocked reads:** anyone who can post in a channel can stop the server reading it, or a thread in it, by posting enough very large messages. A response over 4 MB fails, with an error that looks like a network problem. Search has the same limit.
+- **Hidden messages:** joins, leaves and other system messages are left out after a page is fetched. A flood of them can make `read_channel` return few or no real messages, without saying so.
+- **Approved channels can swap names:** if two channels in your policy trade names, a post can go to the other one. It can't go to a channel you didn't list.
 - **Log contents:** the audit log holds the full text of posts and searches, and isn't rotated.
 
 ## Roadmap
