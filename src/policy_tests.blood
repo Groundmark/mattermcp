@@ -1,12 +1,17 @@
 namespace mattermcp
 
 test "server urls" {
-    assert url_ok("https://chat.example.com/sub")
-    assert url_ok("http://127.0.0.1:8065")
-    assert !url_ok("http://chat.example.com")
-    assert !url_ok("https://chat.example.com/")
-    assert !url_ok("https://a\"\nheader = x")
-    assert !url_ok("http://127.0.0.1:80@evil.example")
+    assert url_ok("https://chat.example.com/sub", false)
+    assert !url_ok("http://chat.example.com", false)
+    assert !url_ok("https://chat.example.com/", false)
+    assert !url_ok("https://a\"\nheader = x", false)
+}
+
+test "http is only for loopback, and only when opted in" {
+    assert !url_ok("http://127.0.0.1:8065", false)
+    assert url_ok("http://127.0.0.1:8065", true)
+    assert !url_ok("http://chat.example.com", true)
+    assert !url_ok("http://127.0.0.1:80@evil.example", true)
 }
 
 test "ids cannot carry path tricks" {
@@ -21,8 +26,64 @@ test "whole-channel mentions" {
     assert !mentions_everyone("hi @alice")
 }
 
+test "whole-channel mentions written as character references" {
+    assert mentions_everyone("&#64;channel")
+    assert mentions_everyone("hi &#x40;all")
+    assert mentions_everyone("&#X40;ALL")
+    assert mentions_everyone("&commat;here")
+    assert mentions_everyone("@&#99;hannel")
+    assert mentions_everyone("@&#67;hannel")
+    assert mentions_everyone("&#0000064;&#x68;&#101;&#x72;&#x65;")
+    assert mentions_everyone("&&#64;channel")
+    assert mentions_everyone("&#&#64;channel")
+}
+
+test "other character references are allowed" {
+    assert !mentions_everyone("&#64;alice")
+    assert !mentions_everyone("Q&A at 3 &amp; 4 &lt;here&gt; &eacute; &#233; &#x1F642;")
+    // Decoded once, as Mattermost does: this shows as the text &#64;channel.
+    assert !mentions_everyone("&amp;#64;channel")
+    assert !mentions_everyone("&#320;channel")
+    assert !mentions_everyone("&#99999999999999999999999;channel")
+    assert !mentions_everyone("&#64channel")
+    assert !mentions_everyone("&")
+    assert !mentions_everyone("&#")
+    assert !mentions_everyone("&#x")
+    assert !mentions_everyone("&#;channel")
+    assert !mentions_everyone("&#64")
+}
+
 test "curl values are quoted" {
     assert curl_quote("a\"b\\c\nd") == r#""a\"b\\c\nd""#
+}
+
+fn nested(levels: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..levels { out.push_byte('[') }
+    for _ in 0..levels { out.push_byte(']') }
+    out.into_str_lossy()
+}
+
+test "values nested too deep become null, and nothing else changes" {
+    let same = r#"{"a":"[{\"]\\","b":[{"c":null},1.50,"é"], "d":{}}"#
+    assert null_too_deep(same) == same
+    // The deepest the parser takes is left alone.
+    assert null_too_deep(nested(128)) == nested(128)
+    let _ = std.json.Value.parse(nested(128))?
+    for levels in [129u64, 300, 100000] {
+        let v = std.json.Value.parse(null_too_deep("{\"props\":{\"x\":${nested(levels)}},\"id\":\"after\"}"))?
+        assert text_at(v, "id") == "after"
+    }
+    // Brackets and quotes inside a dropped string don't end it early.
+    let tricky = null_too_deep(nested(128).replace("[]", r#"[["]\"]",{"k":"}"}],"kept"]"#))
+    assert tricky == nested(128).replace("[]", r#"[null,"kept"]"#)
+}
+
+test "broken JSON is still refused" {
+    for text in ["", "]", "[", "[}", "[1,]", "{\"a\":[}"] {
+        let refused = try { let _ = std.json.Value.parse(null_too_deep(text))?; false } catch { std.json.Bad { .. } => true }
+        assert refused
+    }
 }
 
 test "only recent allowed posts count" {
@@ -31,4 +92,16 @@ test "only recent allowed posts count" {
     log.push(r#"{"at":1000,"tool":"create_post","decision":"refused","channel":"c","detail":""}"#)
     assert count_posts(log, 1100)? == 1
     assert count_posts(log, 9000)? == 0
+}
+
+test "channel lists are cut down wherever the chunks split" {
+    let list: [u8] = r#"[{"id":"a","type":"G","header":"}],[{\"\\"},{"id":"b","name":"n","display_name":"N \"]}","type":"P","header":"h","props":{"x":[1]}}, {"type":"D"}]"#
+    let want = r#"[null,{"id":"b","name":"n","display_name":"N \"]}","type":"P"}, null]"#
+    for i in 0..=list.len() {
+        let sift = Sift {}
+        let out = std.bytes.Bytes.new()
+        sift.push(list[0..i], mut out)
+        sift.push(list[i..list.len()], mut out)
+        assert out.to_str()? == want
+    }
 }

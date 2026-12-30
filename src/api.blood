@@ -71,34 +71,82 @@ fn curl_config(c: Client, path: str, body: Option<str>) -> str {
     text
 }
 
-fn call(c: Client, path: str, body: Option<str>) -> std.json.Value needs { std.sys.Process } fails { Problem } {
+/// Swaps each list or object nested deeper than the JSON parser allows for `null`, so one post with
+/// deeply nested props can't make a whole response unreadable. Nothing we read is that deep.
+fn null_too_deep(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let depth: u64 = 0
+    let in_string = false
+    let escaped = false
+    let text_bytes: [u8] = text
+    for b in text_bytes {
+        // Read before the depth changes, so the bracket that closes a dropped value is dropped too.
+        let dropped = depth > std.json.MAX_DEPTH
+        if in_string {
+            if escaped {
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_string = false
+            }
+        } else if b == '"' {
+            in_string = true
+        } else if b == '[' || b == '{' {
+            depth += 1
+            if !dropped && depth > std.json.MAX_DEPTH {
+                out.push_str("null")
+                continue
+            }
+        } else if (b == ']' || b == '}') && depth > 0 {
+            depth -= 1
+        }
+        if !dropped { out.push_byte(b) }
+    }
+    out.into_str_lossy()
+}
+
+struct Reply { status: str, text: str }
+
+/// `channel_list` is for the one response that other people can make long, by adding the reader
+/// to group messages. It is cut down as it arrives, and may take minutes if it doesn't stall.
+fn call(c: Client, path: str, body: Option<str>, channel_list: bool) -> Reply needs { std.sys.Process } fails { Problem } {
     let cmd = std.sys.command("/usr/bin/curl")
     cmd.args = ["--disable", "--silent", "--noproxy", "127.0.0.1", "--max-time", "20",
         "--max-filesize", "4194304", "--write-out", "\n%{http_code}", "--config", "-"]
     cmd.timeout_ns = 30000000000
-    let raw = exchange(cmd, curl_config(c, path, body)) catch {
+    if channel_list {
+        cmd.args = ["--disable", "--silent", "--noproxy", "127.0.0.1", "--max-time", "300",
+            "--connect-timeout", "20", "--speed-time", "20", "--speed-limit", "1000",
+            "--write-out", "\n%{http_code}", "--config", "-"]
+        cmd.timeout_ns = 310000000000
+    }
+    let raw = exchange(cmd, curl_config(c, path, body), channel_list) catch {
         std.sys.IoError { .. } => fail Problem { message: "could not reach Mattermost" },
     }
     let cut = raw.len()
     while cut > 0 && raw.byte(cut - 1) != '\n' { cut -= 1 }
     if cut == 0 { fail Problem { message: "no response from Mattermost" } }
-    let status = raw[cut..raw.len()]
-    if !(status == "200" || status == "201") {
-        fail Problem { message: "Mattermost request failed (HTTP $status)" }
+    Reply { status: raw[cut..raw.len()].clone(), text: raw[0..cut - 1].clone() }
+}
+
+fn parsed(r: Reply) -> std.json.Value fails { Problem } {
+    if !(r.status == "200" || r.status == "201") {
+        fail Problem { message: "Mattermost request failed (HTTP ${r.status})" }
     }
-    std.json.Value.parse(raw[0..cut - 1]) catch {
+    std.json.Value.parse(null_too_deep(r.text)) catch {
         std.json.Bad { .. } => fail Problem { message: "Mattermost sent invalid JSON" },
     }
 }
 
 /// Runs `cmd`, feeding it `input`, and returns its stdout. A nonzero exit is a failure, so a
 /// response that was cut short is never treated as complete.
-fn exchange(cmd: std.sys.Command, input: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+fn exchange(cmd: std.sys.Command, input: str, channel_list: bool) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null,
         own_group: true, reset_sigpipe: true, detached: false,
     })?
-    let out = pump(mut child, input) catch {
+    let out = pump(mut child, input, channel_list) catch {
         err => {
             child.abort()
             fail err
@@ -111,22 +159,83 @@ fn exchange(cmd: std.sys.Command, input: str) -> str needs { std.sys.Process } f
     fail std.sys.IoError { kind: .Invalid, path: "curl" }
 }
 
-fn pump(mut child: std.sys.IoChild, input: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+fn pump(mut child: std.sys.IoChild, input: str, channel_list: bool) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     child.write_all(input)?
     child.close_stdin()
     let out = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let sift = Sift {}
     loop {
-        let n = child.read_stdout_some(mut out)?
+        chunk.clear()
+        let n = child.read_stdout_some(mut chunk)?
         if n == 0 { break }
+        if channel_list { sift.push(chunk, mut out) } else { out.push_bytes(chunk) }
         if out.len() > MAX_RESPONSE_BYTES { fail std.sys.IoError { kind: .Invalid, path: "curl" } }
     }
     out.into_str_lossy()
 }
 
+/// Cuts down a JSON list of channels as it arrives, so the size limit counts only what is kept.
+/// Direct and group messages become null; other channels keep just the fields in `Listed`.
+@derive(Copy)
+pub struct Sift { depth: u64 = 0, start: u64 = 0, quoted: bool = false, escaped: bool = false }
+
+@derive(std.Json)
+struct Listed { id: str, name: str, display_name: str, @std.Json(rename: "type") kind: str }
+
+pub fn Sift.push(mut s: Sift, chunk: [u8], mut out: std.bytes.Bytes) {
+    for b in chunk {
+        if !s.quoted && s.depth == 1 && (b == '{' || b == '[') { s.start = out.len() }
+        out.push_byte(b)
+        if s.quoted {
+            if s.escaped {
+                s.escaped = false
+            } else if b == '\\' {
+                s.escaped = true
+            } else if b == '"' {
+                s.quoted = false
+            }
+        } else if b == '"' {
+            s.quoted = true
+        } else if b == '{' || b == '[' {
+            s.depth += 1
+        } else if (b == '}' || b == ']') && s.depth > 0 {
+            s.depth -= 1
+            if s.depth == 1 {
+                let kept = listed(std.text.from_utf8_lossy(out.view_range(s.start, out.len())))
+                out.truncate(s.start)
+                out.push_str(kept)
+            }
+        }
+    }
+}
+
+fn listed(item: str) -> str {
+    // Left as it is, so that parsing the whole list fails too.
+    let v = std.json.Value.parse(item) catch { std.json.Bad { .. } => return item.clone() }
+    let kind = text_at(v, "type")
+    if kind != "O" && kind != "P" { return "null" }
+    std.json.encode<Listed>(Listed {
+        id: text_at(v, "id"), name: text_at(v, "name"), display_name: text_at(v, "display_name"), kind,
+    })
+}
+
 pub fn Client.get(c: Client, path: str) -> std.json.Value needs { std.sys.Process } fails { Problem } {
-    call(c, path, .None)?
+    parsed(call(c, path, .None, false)?)?
+}
+
+/// Like `get`, but `.None` if there is no such thing or this account may not see it.
+pub fn Client.find(c: Client, path: str) -> Option<std.json.Value> needs { std.sys.Process } fails { Problem } {
+    let r = call(c, path, .None, false)?
+    if r.status == "400" || r.status == "403" || r.status == "404" { return .None }
+    .Some(parsed(r)?)
+}
+
+/// Every team channel this account has joined, with null in place of direct and group messages.
+pub fn Client.team_channels(c: Client, team_id: str) -> std.json.Value needs { std.sys.Process } fails { Problem } {
+    parsed(call(c, "/users/me/teams/$team_id/channels", .None, true)?)?
 }
 
 pub fn Client.post(c: Client, path: str, body: str) -> std.json.Value needs { std.sys.Process } fails { Problem } {
-    call(c, path, .Some(body.clone()))?
+    parsed(call(c, path, .Some(body.clone()), false)?)?
 }

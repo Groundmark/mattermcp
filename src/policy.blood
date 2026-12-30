@@ -22,7 +22,7 @@ pub fn Identity.can_post(i: Identity, channel: str) -> bool {
     channel != "*" && i.post_channels.contains(channel)
 }
 
-/// Every field is required, so an incomplete policy fails closed.
+/// Every field but `allow_http_loopback` is required, so an incomplete policy fails closed.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Policy {
@@ -34,15 +34,18 @@ pub struct Policy {
     pub read_channels: Vec<str>
     pub max_posts_per_hour: u64
     pub audit_log: str
+    /// For testing only. Lets server_url be http://127.0.0.1:<port>, where nothing proves who is
+    /// listening, so any local user who holds the port is sent the tokens.
+    pub allow_http_loopback: bool = false
 }
 
 /// Parses and validates a policy.
 pub fn Policy.parse(text: str) -> Policy fails { Problem } {
     let p = std.json.decode<Policy>(text) catch {
-        std.json.Bad { .. } => fail Problem { message: "policy is not valid (all fields are required, no extras)" },
+        std.json.Bad { .. } => fail Problem { message: "policy is not valid (all fields but allow_http_loopback are required, no extras)" },
     }
-    if !url_ok(p.server_url) {
-        fail Problem { message: "server_url must be https:// (http:// only for 127.0.0.1), with no quotes, spaces or trailing slash" }
+    if !url_ok(p.server_url, p.allow_http_loopback) {
+        fail Problem { message: "server_url must be https:// (http://127.0.0.1:<port> only for testing, with allow_http_loopback), with no quotes, spaces or trailing slash" }
     }
     if !name_ok(p.team) { fail Problem { message: "team must be a URL name like my-team" } }
     if p.audit_log.is_empty() { fail Problem { message: "audit_log is required" } }
@@ -71,8 +74,9 @@ pub fn Policy.posters(p: Policy) -> Vec<str> {
     out
 }
 
-pub fn url_ok(url: str) -> bool {
-    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:")) { return false }
+/// Without TLS nothing proves who is listening, so http needs the policy's opt-in, even on loopback.
+pub fn url_ok(url: str, allow_http_loopback: bool) -> bool {
+    if !(url.starts_with("https://") || (allow_http_loopback && url.starts_with("http://127.0.0.1:"))) { return false }
     if url.ends_with("/") { return false }
     let url_bytes: [u8] = url
     for b in url_bytes {
@@ -102,13 +106,38 @@ pub fn id_ok(id: str) -> bool {
     true
 }
 
-/// Whether a message would notify a whole channel.
+/// Whether a message would notify a whole channel. Mattermost looks for mentions after Markdown has
+/// decoded character references, so `&#64;channel` counts too.
 pub fn mentions_everyone(message: str) -> bool {
     let lower = std.bytes.Bytes.new()
     let message_bytes: [u8] = message
-    for b in message_bytes {
+    let at: u64 = 0
+    while at < message_bytes.len() {
+        let b = message_bytes[at]
+        if b == '&' { b = ascii_reference(message_bytes, mut at) }
         lower.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+        at += 1
     }
     let text = lower.into_str_lossy()
     text.contains("@all") || text.contains("@channel") || text.contains("@here")
+}
+
+/// Decodes the character reference starting at the `&` at `at`, and moves `at` to its `;`. Gives back
+/// the `&` if there isn't one, or if it isn't ASCII: no other character is in a blocked word.
+/// `&commat;` is the only name that stands for one of their characters.
+fn ascii_reference(text: [u8], mut at: u64) -> u8 {
+    let rest = text[at..text.len()]
+    if rest.starts_with(b"&commat;") {
+        at += 7
+        return '@'
+    }
+    if !rest.starts_with(b"&#") { return '&' }
+    let hex = rest.starts_with(b"&#x") || rest.starts_with(b"&#X")
+    let end: u64 = if hex { 3 } else { 2 }
+    let code = std.bytes.parse_u64(rest, if hex { 16 } else { 10 }, mut end) catch {
+        std.Malformed { .. } | std.Overflow => return '&',
+    }
+    if code > 127 || end == rest.len() || rest[end] != ';' { return '&' }
+    at += end
+    code.to_u8()
 }

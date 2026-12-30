@@ -39,11 +39,14 @@ class Fake(BaseHTTPRequestHandler):
             return self.reply({"owner_id": ALICE if path.endswith(HELPER) else i("e")})
         if path == "/teams/name/team": return self.reply({"id": TEAM})
         if path == f"/users/me/teams/{TEAM}/channels":
-            return self.reply([c for c in [
-                {"id": SANDBOX, "name": "sandbox", "display_name": "Sandbox", "type": "P"},
-                {"id": SECRET, "name": "secret", "display_name": "Secret", "type": "P"},
-                {"id": DM, "name": f"{HELPER}__{ALICE}", "display_name": "", "type": "D"}] if c["id"] in s.joined[who]])
-        if path == "/users/ids": return self.reply([{"id": ALICE, "username": "alice"}])
+            return self.reply([c for c in s.channels if c["id"] in s.joined[who] and not c["delete_at"] and c["team_id"] in (TEAM, "")] + s.flood)
+        if path.startswith(f"/teams/{TEAM}/channels/name/"):
+            return self.reply(*next(((c, 200) for c in s.channels if c["name"] == path.split("/")[5] and not c["delete_at"]
+                                     and c["team_id"] in (TEAM, "") and (c["type"] == "O" or c["id"] in s.joined[who])), ({}, 404)))
+        if path.endswith("/members/me"): return self.reply({}, 200 if path.split("/")[2] in s.joined[who] else 404)
+        if path.startswith("/channels/") and path.count("/") == 2:
+            return self.reply(*next(((c, 200) for c in s.channels if c["id"] == path.split("/")[2]), ({}, 404)))
+        if path == "/users/ids": return self.reply([{"id": u, "username": n} for n, u in IDS.items() if u in body])
         posts = {p["id"]: p for p in s.posts}
         if path.startswith("/channels/"):
             c = path.split("/")[2]
@@ -61,6 +64,10 @@ class Fake(BaseHTTPRequestHandler):
     do_GET = do_POST = handle_any
 
 
+def channel(id, name, kind, team=TEAM, deleted=0):
+    return {"id": id, "name": name, "display_name": name.title() if kind in "OP" else "", "type": kind, "team_id": team, "delete_at": deleted}
+
+
 def post(id, ch, msg, root=""):
     return {"id": id, "channel_id": ch, "message": msg, "root_id": root, "user_id": ALICE, "create_at": 1767000000000 + int(id[0], 36)}
 
@@ -71,6 +78,8 @@ class E2E(unittest.TestCase):
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         self.srv.seen, self.srv.ps, self.srv.fail_posts, self.srv.can_see_bots = [], "", False, True
         self.srv.watch_ps = False
+        self.srv.flood = []
+        self.srv.channels = [channel(SANDBOX, "sandbox", "P"), channel(SECRET, "secret", "P"), channel(DM, f"{HELPER}__{ALICE}", "D", "")]
         self.srv.joined = {"alice": {SANDBOX, SECRET, DM}, "helper": {SANDBOX, DM}, "stranger": {SANDBOX}}
         self.srv.posts = [post(P1, SANDBOX, "hello"), post(P2, SANDBOX, "a reply", P1), post(P3, SECRET, "TOPSECRET")]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -87,7 +96,7 @@ class E2E(unittest.TestCase):
     def policy(self, **kw):
         p = dict(server_url=f"http://127.0.0.1:{self.srv.server_port}", team="team", read_as="alice",
                  identities=[self.ident("alice", "sandbox"), self.ident("helper", "sandbox")], read_channels=["sandbox"],
-                 max_posts_per_hour=2, audit_log=self.path("audit.jsonl"))
+                 max_posts_per_hour=2, audit_log=self.path("audit.jsonl"), allow_http_loopback=True)
         p.update(kw)
         with open(self.path("policy.json"), "w") as f: json.dump({k: v for k, v in p.items() if v is not None}, f)
 
@@ -135,6 +144,25 @@ class E2E(unittest.TestCase):
         self.srv.posts.append({**post(i("5"), SANDBOX, "from a webhook"), "type": "slack_attachment"})
         for r in self.call(("read_channel", {"channel": "sandbox"}), ("search_posts", {"terms": "x"})):
             self.assertEqual([p["message"] for p in json.loads(r[1])["posts"]], ["hello", "a reply", "from a webhook"])
+
+    def test_integration_posts_are_not_shown_as_written_by_their_owner(self):
+        self.policy()
+        def add(n, props, user=ALICE): self.srv.posts.append({**post(i(n), SANDBOX, n, P1), "user_id": user, "props": props})
+        add("4", {"from_webhook": "true", "override_username": "Jenkins"})
+        add("5", {"from_plugin": "true"})
+        add("6", {"from_oauth_app": "true"})
+        add("7", {"from_webhook": True})
+        # A member can set these props on their own post, so the real account must still show.
+        add("8", {"from_webhook": "true", "override_username": "alice"}, STRANGER)
+        # Not from an integration, or from a bot with its own account: the author is right as it is.
+        add("9", {"override_username": "Jenkins", "from_webhook": "false"})
+        add("a", {"from_bot": "true"}, HELPER)
+        want = [("alice", None, None)] * 2 + [
+            ("(webhook)", "alice", "Jenkins"), ("(plugin)", "alice", None), ("(OAuth app)", "alice", None),
+            ("(webhook)", "alice", None), ("(webhook)", "stranger", "alice"), ("alice", None, None), ("helper", None, None)]
+        for r in self.call(("read_channel", {"channel": "sandbox"}), ("read_thread", {"post_id": P1}), ("search_posts", {"terms": "x"})):
+            self.assertTrue(r[0], r[1])
+            self.assertEqual([(p["author"], p.get("account"), p.get("unverified_name")) for p in json.loads(r[1])["posts"]], want)
 
     def test_post_is_exact_and_logged(self):
         self.policy()
@@ -215,6 +243,7 @@ class E2E(unittest.TestCase):
     def test_bad_input(self):
         self.policy()
         self.refused(("read_thread", {"post_id": "../users/me"}), ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "@Channel hi"}),
+                     ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "&#64;channel hi"}),
                      ("create_post", {"post_as": "helper", "channel": "sandbox", "message": " "}),
                      ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x", "force": True}),
                      ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x", "approved": "alice"}))
@@ -225,11 +254,55 @@ class E2E(unittest.TestCase):
         self.assertEqual([x["name"] for x in json.loads(a[1])["channels"]], ["sandbox", "secret"])
         self.assertFalse(b[0]); self.assertEqual(self.sent(), [])
 
+    def test_flood_of_group_messages(self):
+        gm = {"name": "f" * 40, "display_name": "a, b, c", "team_id": "", "delete_at": 0, "header": "🙂" * 1024}
+        self.srv.flood = [{**gm, "id": f"{n:026}", "type": "G"} for n in range(1500)]
+        self.assertGreater(len(json.dumps(self.srv.flood)), 2 * 4194304)
+        calls = [("list_channels", {}), ("read_channel", {"channel": "sandbox"}), ("read_thread", {"post_id": P2}),
+                 ("search_posts", {"terms": "x"}), ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x"})]
+        listing = lambda: [p for m, p, b, w in self.srv.seen if p.startswith("/users/me/teams/")]
+        for read, names, listings in ((["sandbox"], ["sandbox"], 0), (["*"], ["sandbox", "secret"], 2)):
+            self.policy(read_channels=read); self.srv.seen.clear()
+            rs = self.call(*calls)
+            self.assertEqual([r[0] for r in rs], [True] * 5, rs)
+            self.assertEqual([c["name"] for c in json.loads(rs[0][1])["channels"]], names)
+            # Only the wildcard needs the list, and only for the tools that span channels.
+            self.assertEqual(len(listing()), listings)
+
+    def test_lookups_keep_to_joined_team_channels(self):
+        other, old, public = i("o"), i("a"), i("p")
+        self.srv.channels += [channel(other, "other", "O", i("z")), channel(old, "old", "O", deleted=1), channel(public, "public", "O")]
+        self.srv.joined["alice"] |= {other, old}
+        ids = {i("4"): other, i("5"): old, i("6"): public, i("7"): DM}
+        self.srv.posts += [post(p, c, "TOPSECRET") for p, c in ids.items()]
+        names = ["other", "old", "public", f"{HELPER}__{ALICE}", "../../../users/me", "sandbox/../secret", "sandbox?x=", ""]
+        for read in (["*"], names):
+            self.policy(read_channels=read); self.srv.seen.clear()
+            self.refused(*[("read_channel", {"channel": n}) for n in names], *[("read_thread", {"post_id": p}) for p in ids])
+            os.remove(self.path("audit.jsonl"))
+            self.assertFalse([p for m, p, b, w in self.srv.seen if ".." in p or "?" in p or p.endswith("/name/")])
+            self.assertFalse([p for m, p, b, w in self.srv.seen if p.endswith("/posts") or p.endswith("/thread")])
+
     def test_limit_survives_restart(self):
         self.policy()
         m = ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x"})
         self.assertEqual([r[0] for r in self.call(m)] + [r[0] for r in self.call(m, m)], [True, True, False])
         self.assertEqual(len(self.sent()), 2)
+
+    def test_deeply_nested_props_do_not_hide_posts(self):
+        self.policy()
+        deep = []
+        for _ in range(300): deep = [deep]
+        self.srv.posts[0]["props"] = {"x": deep}
+        self.srv.posts.append({**post(i("4"), DM, "a direct message"), "props": {"x": deep}})
+        *reads, reply = self.call(("read_channel", {"channel": "sandbox"}), ("read_thread", {"post_id": P1}),
+                                  ("search_posts", {"terms": "x"}),
+                                  ("create_post", {"post_as": "helper", "channel": "sandbox", "message": "x", "thread_id": P1}))
+        for r in reads:
+            self.assertTrue(r[0], r[1])
+            self.assertEqual([p["message"] for p in json.loads(r[1])["posts"]], ["hello", "a reply"])
+        self.assertTrue(reply[0], reply[1])
+        self.assertEqual(self.sent(), [{"channel_id": SANDBOX, "message": "x", "root_id": P1}])
 
     def test_no_log_no_post(self):
         self.policy(audit_log=self.path("missing/audit.jsonl"))
@@ -244,6 +317,15 @@ class E2E(unittest.TestCase):
             self.policy(**kw); self.rpc()
             self.assertEqual((self.out.returncode, self.out.stdout), (1, ""), kw)
         self.assertEqual(self.srv.seen, [])
+
+    def test_loopback_http_needs_opt_in(self):
+        for off in (None, False):
+            self.policy(allow_http_loopback=off); self.rpc()
+            self.assertEqual((self.out.returncode, self.out.stdout), (1, ""), off)
+            self.assertIn("server_url must be https://", self.out.stderr)
+        self.assertEqual(self.srv.seen, [])
+        self.policy(); r, = self.call(("list_channels", {}))
+        self.assertTrue(r[0], r[1]); self.assertIn("warning: server_url is plain http", self.out.stderr)
 
     def test_token_never_leaks(self):
         self.srv.watch_ps = True

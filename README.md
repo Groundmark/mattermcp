@@ -60,7 +60,9 @@ There are no [prebuilt binaries](#why-there-is-no-download). Then:
    cd mattermcp
    blood build mattermcp.main -o bin/mattermcp
    ```
-2. Copy `policy.example.json` to `policy.json` and edit it. Every field is required. Git ignores `policy.json`.
+2. Copy `policy.example.json` to `policy.json` and edit it. Every field in it is required. Git ignores `policy.json`.
+
+   `server_url` must be `https://`. If you reach Mattermost through a local tunnel, use https with a trusted certificate there too. For testing only, adding `"allow_http_loopback": true` accepts `http://127.0.0.1:<port>`: whoever holds that port on your machine, including another user while your tunnel is down, is sent your tokens. The server prints a warning when it's used.
 3. Save a token for each identity. This asks for the token, so it stays out of your shell history. Run it again to replace one:
    ```sh
    security add-generic-password -U -a my-bot -s mattermcp-my-bot -w

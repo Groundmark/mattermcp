@@ -8,6 +8,10 @@ fn serve(path: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.
     }
     let policy = Policy.parse(text)?
     let tools = catalog(policy)?
+    // Said before connecting, because connecting sends the tokens.
+    if policy.server_url.starts_with("http://") {
+        std.sys.Stdio.eprintln("mattermcp: warning: server_url is plain http, so whoever holds that port on this machine receives the tokens. Use this only for testing")
+    }
     let server = Server.connect(move policy)?
     for note in server.notes { std.sys.Stdio.eprintln("mattermcp: $note") }
     let session = mcp.Session.new(mcp.Session.Config.new("mattermcp", "0.1.0"), move tools)?

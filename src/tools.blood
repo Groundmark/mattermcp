@@ -25,7 +25,21 @@ struct IdentityOut { name: str, bot: bool }
 @derive(std.Json)
 struct ChannelsOut { reading_as: str, identities: Vec<IdentityOut>, channels: Vec<ChannelOut> }
 @derive(std.Json)
-struct PostOut { id: str, thread_id: str, channel: str, author: str, at: str, message: str }
+struct PostOut {
+    id: str
+    thread_id: str
+    channel: str
+    /// A username, or a value in brackets (never a valid username) for an integration's post.
+    author: str
+    /// Integration posts only: the username the post is filed under, who may not have written it.
+    @std.Json(omit_empty)
+    account: str
+    /// Integration posts only: the display name the sender chose. Nothing checks it.
+    @std.Json(omit_empty)
+    unverified_name: str
+    at: str
+    message: str
+}
 @derive(std.Json)
 struct PostsOut { notice: str, posts: Vec<PostOut> }
 @derive(std.Json)
@@ -110,32 +124,81 @@ fn identity(p: Policy, name: str) -> view Identity from { p } fails { Problem } 
 }
 
 /// Joined team channels the policy lets us read. Direct and group messages are dropped.
+/// Only `*` needs the reader's whole channel list, which other people can make very long.
 fn readable(s: Server) -> Vec<Channel> needs { std.sys.Process } fails { Problem } {
-    joined(s, reader(s)?.client)?
-}
-
-fn joined(s: Server, client: Client) -> Vec<Channel> needs { std.sys.Process } fails { Problem } {
-    let v = client.get("/users/me/teams/${s.team_id}/channels")?
     let out: Vec<Channel> = []
-    for i in 0..v.len() {
-        let .Some(c) = v.at_view(i) else { break }
-        let kind = text_at(c, "type")
-        let name = text_at(c, "name")
-        let id = text_at(c, "id")
-        if (kind == "O" || kind == "P") && id_ok(id) && s.policy.can_read(name) {
-            out.push(Channel { id, name, display: text_at(c, "display_name"), kind })
+    if s.policy.read_channels.contains("*") {
+        let v = reader(s)?.client.team_channels(s.team_id)?
+        for i in 0..v.len() {
+            let .Some(item) = v.at_view(i) else { break }
+            if allowed(s, item) is .Some(c) { out.push(c.clone()) }
+        }
+        return out
+    }
+    for name in s.policy.read_channels {
+        if named(s, name)? is .Some(c) {
+            if name_of(out, c.id).is_empty() { out.push(c.clone()) }
         }
     }
     out
 }
 
-fn by_name(channels: [Channel], name: str) -> Channel fails { Problem } {
-    for c in channels { if c.name == name { return c.clone() } }
-    fail Problem { message: "that channel is not available under the policy" }
+/// The channel `v` describes, if it is a team channel the policy lets us read.
+fn allowed(s: Server, v: std.json.Value) -> Option<Channel> {
+    let kind = text_at(v, "type")
+    let name = text_at(v, "name")
+    let id = text_at(v, "id")
+    if !((kind == "O" || kind == "P") && id_ok(id) && s.policy.can_read(name)) { return .None }
+    .Some(Channel { id, name, display: text_at(v, "display_name"), kind })
+}
+
+/// Looks up one channel, if the policy lets us read it and the reader has joined it.
+fn lookup(s: Server, path: str) -> Option<Channel> needs { std.sys.Process } fails { Problem } {
+    let .Some(v) = reader(s)?.client.find(path)? else { return .None }
+    // Unlike the reader's channel list, a lookup by id can find other teams and archived channels.
+    if text_at(v, "team_id") != s.team_id { return .None }
+    let deleted: i64 = if v.get_view("delete_at") is .Some(t) { t.as_i64() ?? 0 } else { 0 }
+    if deleted != 0 { return .None }
+    let .Some(c) = allowed(s, v) else { return .None }
+    if !joined(reader(s)?.client, c.id)? { return .None }
+    .Some(c)
+}
+
+fn joined(client: Client, channel_id: str) -> bool needs { std.sys.Process } fails { Problem } {
+    client.find("/channels/$channel_id/members/me")?.is_some()
+}
+
+fn named(s: Server, name: str) -> Option<Channel> needs { std.sys.Process } fails { Problem } {
+    // The name may come from the model, and goes in a URL path.
+    if !name_ok(name) || !s.policy.can_read(name) { return .None }
+    let .Some(c) = lookup(s, "/teams/${s.team_id}/channels/name/$name")? else { return .None }
+    if c.name != name { return .None }
+    .Some(c)
+}
+
+fn by_name(s: Server, name: str) -> Channel needs { std.sys.Process } fails { Problem } {
+    let .Some(c) = named(s, name)? else {
+        fail Problem { message: "that channel is not available under the policy" }
+    }
+    c
 }
 
 fn name_of(channels: [Channel], id: str) -> str {
     for c in channels { if c.id == id { return c.name.clone() } }
+    ""
+}
+
+fn flagged(props: std.json.Value, key: str) -> bool {
+    if props.get_view(key) is .Some(x) { (x.as_str() ?? "") == "true" || (x.as_bool() ?? false) } else { false }
+}
+
+/// What to show as the author of an integration's post, or "" for an ordinary post. Mattermost
+/// files these under the person who set the integration up; only `props` tells them apart.
+/// `from_bot` isn't here because a bot's post already carries the bot's own user id.
+fn integration(props: std.json.Value) -> str {
+    if flagged(props, "from_webhook") { return "(webhook)" }
+    if flagged(props, "from_plugin") { return "(plugin)" }
+    if flagged(props, "from_oauth_app") { return "(OAuth app)" }
     ""
 }
 
@@ -166,9 +229,20 @@ fn posts_out(s: Server, v: std.json.Value, channels: [Channel]) -> str needs { s
                 let user = text_at(p, "user_id")
                 if id_ok(user) && !users.contains(user) { users.push(user.clone()) }
                 let root = text_at(p, "root_id")
+                let author = user.clone()
+                let account = ""
+                let unverified_name = ""
+                if p.get_view("props") is .Some(props) {
+                    let via = integration(props)
+                    if !via.is_empty() {
+                        author = via
+                        account = user
+                        unverified_name = text_at(props, "override_username")
+                    }
+                }
                 posts.push(PostOut {
                     thread_id: if root.is_empty() { id.clone() } else { root },
-                    id, channel, author: user,
+                    id, channel, author, account, unverified_name,
                     at: std.time.format_rfc3339(std.time.Timestamp { ns: ms * 1000000 }),
                     message: text_at(p, "message"),
                 })
@@ -182,6 +256,10 @@ fn posts_out(s: Server, v: std.json.Value, channels: [Channel]) -> str needs { s
                 let .Some(u) = found.at_view(i) else { break }
                 if text_at(u, "id") == mut_p.author {
                     mut_p.author = text_at(u, "username")
+                    break
+                }
+                if text_at(u, "id") == mut_p.account {
+                    mut_p.account = text_at(u, "username")
                     break
                 }
             }
@@ -213,9 +291,9 @@ fn create_post(s: Server, a: CreateArgs) -> str
     if a.message.len() > 16000 { fail Problem { message: "the message is too long" } }
     if mentions_everyone(a.message) { fail Problem { message: "@all, @channel and @here are not allowed" } }
     // The reader must be in the channel, and so must the poster: some bots can post anywhere.
-    let channel = by_name(readable(s)?, a.channel)?
+    let channel = by_name(s, a.channel)?
     let poster = account(s.accounts, a.post_as)?
-    if name_of(joined(s, poster.client)?, channel.id).is_empty() {
+    if !joined(poster.client, channel.id)? {
         fail Problem { message: "${a.post_as} is not a member of that channel" }
     }
     let root = a.thread_id.clone() ?? ""
@@ -258,23 +336,22 @@ fn dispatch(s: Server, name: str, args: str) -> str
     }
     if name == "read_channel" {
         let a = std.json.decode<ReadChannelArgs>(args) catch { e => fail bad_args(e) }
-        let channels = readable(s)?
-        let c = by_name(channels, a.channel)?
+        let c = by_name(s, a.channel)?
         let limit = std.num.clamp(a.limit ?? 30, 1, 100)
         record(s.policy, name, "allowed", a.channel, "", s.policy.read_as)?
-        return posts_out(s, reader(s)?.client.get("/channels/${c.id}/posts?per_page=$limit")?, channels)?
+        return posts_out(s, reader(s)?.client.get("/channels/${c.id}/posts?per_page=$limit")?, [c])?
     }
     if name == "read_thread" {
         let a = std.json.decode<ReadThreadArgs>(args) catch { e => fail bad_args(e) }
         if !id_ok(a.post_id) { fail Problem { message: "post_id is not a post id" } }
-        let channels = readable(s)?
         let post = reader(s)?.client.get("/posts/${a.post_id}")?
-        let channel = name_of(channels, text_at(post, "channel_id"))
-        if channel.is_empty() { fail Problem { message: "that thread is not available under the policy" } }
-        record(s.policy, name, "allowed", channel, a.post_id, s.policy.read_as)?
+        let id = text_at(post, "channel_id")
+        let found: Option<Channel> = if id_ok(id) { lookup(s, "/channels/$id")? } else { .None }
+        let .Some(c) = found else { fail Problem { message: "that thread is not available under the policy" } }
+        record(s.policy, name, "allowed", c.name, a.post_id, s.policy.read_as)?
         let top = text_at(post, "root_id")
         let root = if id_ok(top) { top } else { a.post_id.clone() }
-        return posts_out(s, reader(s)?.client.get("/posts/$root/thread")?, channels)?
+        return posts_out(s, reader(s)?.client.get("/posts/$root/thread")?, [c])?
     }
     if name == "search_posts" {
         let a = std.json.decode<SearchArgs>(args) catch { e => fail bad_args(e) }
