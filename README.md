@@ -2,7 +2,7 @@
 
 # mattermcp
 
-A proof-of-concept MCP server for Mattermost, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. It calls the normal Mattermost REST API with a personal access token, so Mattermost's own permissions still apply. You read as yourself, and choose which of your accounts each post comes from. It was written from the public API and uses no Mattermost code. It isn't affiliated with or endorsed by Mattermost, Inc.
+A proof-of-concept MCP server for Mattermost, written in [Blood](https://github.com/anomalyco/blood) 0.0.28. It calls the normal Mattermost REST API with a personal access token, so Mattermost's own permissions still apply. You read as yourself, and choose which of your accounts each post comes from. It was written from the public API and uses no Mattermost code. It isn't affiliated with or endorsed by Mattermost, Inc.
 
 **Not for production.** Blood is pre-alpha, and this is an experiment. Read [Token risks](#token-risks) before you save a token.
 
@@ -49,7 +49,7 @@ Posts that use `@all`, `@channel` or `@here` are refused. So is any post past `m
 You need:
 
 - an Apple Silicon Mac with macOS 15 or later, and Apple's Command Line Tools (`xcode-select --install`). Linux may work with `token_file`, but is untested
-- [Blood](https://github.com/anomalyco/blood) 0.0.26. Other versions may not build this
+- [Blood](https://github.com/anomalyco/blood) 0.0.28. If you have another version, run `blood toolchain install 0.0.28` first. The project picks the right one by itself
 - a Mattermost personal access token for each account. An administrator has to turn these on, and by default only administrators can create them, so you may need to ask for permission
 
 There are no [prebuilt binaries](#why-there-is-no-download). Then:
