@@ -12,6 +12,14 @@ On your own computer. Claude Code (or another MCP client) starts it as a local p
 
 Everyone who uses it runs their own copy, with their own tokens, policy file and audit log. It can't be hosted for other people: it has no network transport and no way to tell one user from another.
 
+## Mattermost's own MCP server
+
+Mattermost has an [official MCP server](https://docs.mattermost.com/agents/docs/mcp_server), built into its Agents plugin. If your server can use it, start there. People sign in through Mattermost, so nobody has to copy a token, and there's nothing to install on your computer.
+
+As of December 2026, its docs say that connecting an outside client such as Claude Code needs Mattermost 12 or later, an administrator to turn it on, and an Enterprise license.
+
+mattermcp is for servers without that. It also lets you choose which channels your agent can read and post in. Mattermost's docs don't describe a way to do that for outside clients: they get the same access as the person signed in.
+
 ## Token risks
 
 **Don't use a system administrator's token.** Mattermost personal access tokens can't be limited to certain actions or channels. A token can do everything its account can do, so an administrator's token can typically:
@@ -49,27 +57,38 @@ Posts that use `@all`, `@channel` or `@here` are refused. So is any post past `m
 You need:
 
 - an Apple Silicon Mac with macOS 15 or later, and Apple's Command Line Tools (`xcode-select --install`). Linux may work with `token_file`, but is untested
-- [Blood](https://github.com/anomalyco/blood) 0.0.28. If you have another version, run `blood toolchain install 0.0.28` first. The project picks the right one by itself
+- [Blood](https://github.com/anomalyco/blood) 0.0.28, which step 1 installs
 - a Mattermost personal access token for each account. An administrator has to turn these on, and by default only administrators can create them, so you may need to ask for permission
 
 There are no [prebuilt binaries](#why-there-is-no-download). Then:
 
-1. Get the code and build it:
+1. Install Blood. If you don't have it yet, this runs the installer from [Blood's README](https://github.com/anomalyco/blood#get-started):
+   ```sh
+   curl -fsSL https://blood-lang.org/install.sh | sh
+   export PATH="$HOME/.blood/bin:$PATH"
+   ```
+   The `export` line lasts until you close the terminal. Add it to your shell profile to keep it.
+
+   If `blood --version` shows anything other than 0.0.28, add that version too. The project picks the right one by itself:
+   ```sh
+   blood toolchain install 0.0.28
+   ```
+2. Get the code and build it:
    ```sh
    git clone https://github.com/Groundmark/mattermcp.git
    cd mattermcp
    blood build mattermcp.main -o bin/mattermcp
    ```
-2. Copy `policy.example.json` to `policy.json` and edit it. Every field in it is required. Git ignores `policy.json`.
+3. Copy `policy.example.json` to `policy.json` and edit it. Every field in it is required. Git ignores `policy.json`.
 
    List channels by ID, not name. To find one in Mattermost, open the channel's menu and choose **View Info**.
 
    `server_url` must be `https://`. If you reach Mattermost through a local tunnel, use https with a trusted certificate there too. For testing only, adding `"allow_http_loopback": true` accepts `http://127.0.0.1:<port>`: whoever holds that port on your machine, including another user while your tunnel is down, is sent your tokens. The server prints a warning when it's used.
-3. Save a token for each identity. This asks for the token, so it stays out of your shell history. Run it again to replace one:
+4. Save a token for each identity. This asks for the token, so it stays out of your shell history. Run it again to replace one:
    ```sh
    security add-generic-password -U -a my-bot -s mattermcp-my-bot -w
    ```
-4. Add it to Claude Code, then restart Claude Code:
+5. Add it to Claude Code, then restart Claude Code:
    ```sh
    claude mcp add mattermost -- "$PWD/bin/mattermcp" "$PWD/policy.json"
    ```
