@@ -132,11 +132,20 @@ pub fn names_channel(terms: str) -> bool {
     false
 }
 
-/// Whether search terms hold a letter or digit. Mattermost ignores terms without one, and a search
-/// that is left with only our `in:` would list every post.
+/// Whether search terms hold a letter or digit, outside any `ext:`. Mattermost ignores the rest when
+/// it searches posts, and a search left with only our `in:` would list every post. A few symbols
+/// that Mattermost also ignores, such as a lone Roman numeral character, still count here.
 pub fn searchable(terms: str) -> bool {
-    for c in terms.chars() {
-        if (c >= 48 && c <= 57) || std.text.is_alphabetic(c) { return true }
+    let skip = false
+    for word in terms.split_whitespace() {
+        let lower = word.ascii_lower_str()
+        // `ext: pdf` takes the next word as its value.
+        let value = skip
+        skip = lower == "ext:" || lower == "-ext:"
+        if value || lower.starts_with("ext:") || lower.starts_with("-ext:") { continue }
+        for c in word.chars() {
+            if (c >= 48 && c <= 57) || std.text.is_alphabetic(c) { return true }
+        }
     }
     false
 }

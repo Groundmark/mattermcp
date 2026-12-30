@@ -112,8 +112,8 @@ test "search terms cannot name a channel" {
 }
 
 test "searches need a letter or digit" {
-    for terms in ["x", "#1", "\u{e9}", "\u{65e5}\u{672c}", "from:alice"] { assert searchable(terms) }
-    for terms in ["", "#", "???", "->", "\u{1f44d}", "\u{b2}", "\u{663}"] { assert !searchable(terms) }
+    for terms in ["x", "#1", "\u{e9}", "\u{65e5}\u{672c}", "from:alice", "ext:pdf x", "ext: pdf x", "text:"] { assert searchable(terms) }
+    for terms in ["", "#", "???", "->", "\u{1f44d}", "\u{b2}", "\u{663}", "ext:pdf", "-EXT:pdf #", "ext: pdf"] { assert !searchable(terms) }
 }
 
 fn policy_ok(read: str, post: str) -> bool {

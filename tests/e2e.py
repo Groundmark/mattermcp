@@ -58,7 +58,7 @@ class Fake(BaseHTTPRequestHandler):
             words = body["terms"].split()
             names = [w[3:] for w in words if w.startswith("in:")]
             found = [c["id"] for c in s.channels if c["name"] in names]
-            sel = [p for p in s.posts if not names or p["channel_id"] in found][-60:]
+            sel = [p for p in s.posts if s.ignore_in or not names or p["channel_id"] in found][-60:]
         elif path.startswith("/posts/"): return self.reply(posts.get(path.split("/")[2], {}))
         elif path == "/posts":
             return self.reply({"id": i("n"), **body}, 201)
@@ -83,7 +83,7 @@ class E2E(unittest.TestCase):
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         self.srv.seen, self.srv.ps, self.srv.fail_posts, self.srv.can_see_bots = [], "", False, True
         self.srv.watch_ps = False
-        self.srv.flood = []
+        self.srv.flood, self.srv.ignore_in = [], False
         self.srv.channels = [channel(SANDBOX, "sandbox", "P"), channel(SECRET, "secret", "P"), channel(DM, f"{HELPER}__{ALICE}", "D", "")]
         self.srv.joined = {"alice": {SANDBOX, SECRET, DM}, "helper": {SANDBOX, DM}, "stranger": {SANDBOX}}
         self.srv.posts = [post(P1, SANDBOX, "hello"), post(P2, SANDBOX, "a reply", P1), post(P3, SECRET, "TOPSECRET")]
@@ -320,6 +320,12 @@ class E2E(unittest.TestCase):
         self.assertEqual([p["message"] for p in json.loads(r[1])["posts"]], ["hello", "a reply"])
         self.assertEqual(self.searches(), ["in:sandbox x from:"])
 
+    def test_hidden_search_results_are_dropped(self):
+        self.policy(); self.srv.ignore_in = True  # as if a name moved to another channel mid-search
+        self.srv.posts.append(post(i("4"), DM, "TOPSECRET"))
+        r, = self.call(("search_posts", {"terms": "x"}))
+        self.assertEqual([p["message"] for p in json.loads(r[1])["posts"]], ["hello", "a reply"])
+
     def test_search_cannot_leave_the_policy(self):
         self.policy()
         self.refused(*[("search_posts", {"terms": t}) for t in ("in:secret x", "x IN:secret", "x\u00a0in:secret", "channel: secret", '"x"in:secret', "in:sandbox")],
@@ -328,8 +334,8 @@ class E2E(unittest.TestCase):
 
     def test_searches_that_cannot_match_are_not_sent(self):
         self.policy()
-        rs = self.call(*[("search_posts", {"terms": t}) for t in ("#", "???", "\U0001f44d", "->")])
-        self.assertEqual([(ok, json.loads(x)["posts"]) for ok, x in rs], [(True, [])] * 4)
+        rs = self.call(*[("search_posts", {"terms": t}) for t in ("#", "???", "\U0001f44d", "->", "ext:pdf")])
+        self.assertEqual([(ok, json.loads(x)["posts"]) for ok, x in rs], [(True, [])] * 5)
         self.srv.joined["alice"] = set(); r, = self.call(("search_posts", {"terms": "x"}))
         self.assertEqual(json.loads(r[1])["posts"], []); self.assertEqual(self.searches(), [])
 
