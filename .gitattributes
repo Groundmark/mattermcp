@@ -1,0 +1,2 @@
+# GitHub doesn't know Blood yet, so without this it labels the repo as Python.
+tests/*.py linguist-vendored
