@@ -148,6 +148,20 @@ Please use [GitHub issues](https://github.com/Groundmark/mattermcp/issues), so e
 
 **Leave out tokens, private messages and your audit log**, which holds the full text of posts and searches. If you find a security problem, tell a maintainer privately and don't open an issue. If a token may have leaked, revoke it first.
 
+## About Groundmark
+
+mattermcp is a small utility from the people behind [Groundmark](https://groundmark.org), an open protocol for personal agents.
+
+We want agents to grow up on a free internet ("free" as in freedom). You should be able to choose who runs your agent, and its memory, context and capabilities should belong to you (and not to a company that makes its money by watching you and selling your data). You should also be able to take it with you when you switch providers, and use it anywhere on the web without a platform's permission.
+
+That only works if a business can trust an agent it has never met. Groundmark lets your agent prove what it may do in your name, with facts checked at the source. The protocol builds on the DNS and open credential standards, so changing the provider that vouches for your agent means changing one DNS record.
+
+The protocol is still a draft, and we're developing it in the open. If you build agents, host them or have to decide whether to trust them, we'd like your help;
+
+- read the [current draft and where it stands](https://groundmark.org/#standards)
+- poke around the [protocol repo](https://github.com/Groundmark/groundmark-protocol) (and open an issue where we've got it wrong)
+- [get involved](https://groundmark.org/#join) in the policy, the building or the distribution
+
 ## License
 
 Copyright 2026 Groundmark. Licensed under the [Apache License 2.0](LICENSE).
