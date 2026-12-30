@@ -2,7 +2,7 @@
 
 # mattermcp
 
-A proof-of-concept MCP server for Mattermost, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. It calls the normal Mattermost REST API with a personal access token, so Mattermost's own permissions still apply. You read as yourself, and choose which of your accounts each post comes from. It was written from the public API and uses no Mattermost code.
+A proof-of-concept MCP server for Mattermost, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. It calls the normal Mattermost REST API with a personal access token, so Mattermost's own permissions still apply. You read as yourself, and choose which of your accounts each post comes from. It was written from the public API and uses no Mattermost code. It isn't affiliated with or endorsed by Mattermost, Inc.
 
 **Not for production.** Blood is pre-alpha, and this is an experiment. Read [Token risks](#token-risks) before you save a token.
 
@@ -42,6 +42,8 @@ If an administrator's token may have leaked, revoke it, then check for new accou
 | `list_channels`, `read_channel`, `read_thread`, `search_posts` | Read-only |
 | `create_post` | Posts as the account named in `post_as`, which is required. Hidden until an identity has a `post_channels` entry |
 
+Posts that use `@all`, `@channel` or `@here` are refused. So is any post past `max_posts_per_hour`, which counts all your identities together.
+
 ## Set up
 
 You need:
@@ -52,8 +54,10 @@ You need:
 
 There are no [prebuilt binaries](#why-there-is-no-download). Then:
 
-1. Build it:
+1. Get the code and build it:
    ```sh
+   git clone https://github.com/Groundmark/mattermcp.git
+   cd mattermcp
    blood build mattermcp.main -o bin/mattermcp
    ```
 2. Copy `policy.example.json` to `policy.json` and edit it. Every field is required. Git ignores `policy.json`.
@@ -79,9 +83,9 @@ Each entry in `identities` is a Mattermost account you control: yourself, or a b
 
 At startup the server checks that each token belongs to the named account, and stops if a bot belongs to someone other than `read_as`. If `read_as` isn't allowed to look up the bot's owner, it prints a note and carries on. To post, both `read_as` and the posting account must be in the channel.
 
-The policy protects you from your own agent. It isn't a way to control other people: everyone can edit their own copy. Mattermost's permissions are what limit each person.
+The policy limits what your agent can do through this server. It isn't a way to control other people: everyone can edit their own copy. Mattermost's permissions are what limit each person.
 
-**Off switch:** empty every `post_channels` and restart the client, or revoke the tokens in Mattermost.
+**Off switch:** to stop posting, empty every `post_channels` and restart the client. To stop reading too, remove the server from your client (`claude mcp remove mattermost`) and revoke the tokens in Mattermost.
 
 ## Test
 
@@ -96,13 +100,11 @@ The policy protects you from your own agent. It isn't a way to control other peo
 
 ## Known gaps
 
-Measured against the agent design precepts:
-
-- **Same user (3, 4):** the agent's shell runs as you, so it could read the tokens, edit the policy or edit the log. See [Token risks](#token-risks). Fixing this means running the server under another account or on another machine.
-- **Approval (7, 11):** the server doesn't ask a person before posting. It relies on the client's tool prompt.
-- **Post limit (6):** two servers running at once could each pass the check and go one over. Each machine counts separately. Reads have no limit.
+- **Same user:** the agent's shell runs as you, so it could read the tokens, edit the policy or edit the log. See [Token risks](#token-risks). Fixing this means running the server under another account or on another machine.
+- **Approval:** the server doesn't ask a person before posting. It relies on the client's tool prompt.
+- **Post limit:** two servers running at once could each pass the check and go one over. Each machine counts separately. Reads have no limit.
 - **Attribution:** a post sent as you looks the same as one you typed. Only the audit log tells them apart.
-- **Undo (7):** there is no delete tool. Delete posts in Mattermost.
+- **Undo:** there is no delete tool. Delete posts in Mattermost.
 - **Bot ownership:** if Mattermost won't say who owns a bot, the server prints a note and carries on.
 - **Prompt injection:** posts are labelled as untrusted, but a label doesn't stop a model from obeying them. The policy is the real control.
 - **Log contents:** the audit log holds the full text of posts and searches, and isn't rotated.
@@ -111,12 +113,12 @@ Measured against the agent design precepts:
 
 **Now:** a local proof of concept that each person builds and runs for themselves.
 
-**Next, if there's demand and time:** a [hosted version](#sharing-it-with-a-team) for the whole team. The path is clear: the tools, policy checks and audit log can carry over. The new work is a network transport, sign-in through Mattermost, and safe storage for people's tokens.
+**Next, if there's demand and time:** a [hosted version](#sharing-it-with-a-team) that a whole team can share. The tools, policy checks and audit log can carry over. The new work is a network transport, sign-in through Mattermost, and safe storage for people's tokens.
 
 We're choosing to wait until:
 
 - **Blood settles.** It's pre-alpha, changes often, and its own docs advise against using its TLS and cryptography in production.
-- **Our hosting settles.** A service that holds everyone's tokens needs a stable home and someone to look after it.
+- **It has a home.** A service that holds everyone's tokens needs stable hosting and someone to look after it.
 - **People ask for it.** Using the local version first will show whether it's worth running a service.
 
 There are no dates. If you'd use a hosted version, [open an issue](https://github.com/Groundmark/mattermcp/issues) and say what for.
@@ -130,7 +132,7 @@ A prebuilt binary would be easy to ship: it's one 1 MB file that needs nothing b
 - **Updates:** nothing updates automatically, so old copies with bugs would stay in use.
 - **Little gain:** building takes one command and a few seconds once Blood is installed. Each person still needs a token and permission to create one.
 
-It's worth another look when someone who doesn't want to install Blood needs this. Releases should then be built by GitHub from a tagged version, signed and notarized with an Apple certificate, and published with a checksum. If a whole team needs it, put that effort into the hosted version below, which needs no download.
+It's worth another look when someone who doesn't want to install Blood needs this. Releases should then be built by GitHub from a tagged version, signed and notarized with an Apple certificate, and published with a checksum. If a whole team needs it, that effort is better spent on the [hosted version](#sharing-it-with-a-team), which needs no download.
 
 ## Sharing it with a team
 
@@ -146,7 +148,7 @@ Mattermost offers only one OAuth scope, `user`, so those tokens would also carry
 
 Please use [GitHub issues](https://github.com/Groundmark/mattermcp/issues), so everything is in one place. For a bug, include what you did, what happened, and your macOS and Blood versions (`blood --version`).
 
-**Leave out tokens, private messages and your audit log**, which holds the full text of posts and searches. If you find a security problem, tell a maintainer privately and don't open an issue. If a token may have leaked, revoke it first.
+**Leave out tokens, private messages and your audit log**, which holds the full text of posts and searches. If you find a security problem, don't open an issue. [Report it privately](https://github.com/Groundmark/mattermcp/security/advisories/new) instead. If a token may have leaked, revoke it first.
 
 ## About Groundmark
 
