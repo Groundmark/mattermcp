@@ -14,7 +14,7 @@ fn serve(path: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.
     }
     let server = Server.connect(move policy)?
     for note in server.notes { std.sys.Stdio.eprintln("mattermcp: $note") }
-    let session = mcp.Session.new(mcp.Session.Config.new("mattermcp", "0.1.0"), move tools)?
+    let session = mcp.Session.new(mcp.Session.Config.new("mattermcp", "0.2.0"), move tools)?
     let runner = mcp.stdio.Runner.new()
     while runner.next(mut session)? is .Some(event) {
         match move event {
