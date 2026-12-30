@@ -67,7 +67,7 @@ pub fn Server.connect(move policy: Policy) -> Server needs { std.sys.Process, st
             Problem { message } => fail Problem { message: "${i.name}: $message" },
         }
         let actual = text_at(me, "username")
-        // Otherwise "post as colin" could go out under another name.
+        // Otherwise "post as helper" could go out under another name.
         if actual != i.name { fail Problem { message: "the token for ${i.name} belongs to a different account" } }
         let bot = if me.get_view("is_bot") is .Some(x) { x.as_bool() ?? false } else { false }
         accounts.push(Account { name: i.name.clone(), id: text_at(me, "id"), bot, client })

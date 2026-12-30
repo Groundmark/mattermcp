@@ -18,7 +18,7 @@ test "ids cannot carry path tricks" {
 test "whole-channel mentions" {
     assert mentions_everyone("hi @Channel")
     assert mentions_everyone("@HERE")
-    assert !mentions_everyone("hi @ross")
+    assert !mentions_everyone("hi @alice")
 }
 
 test "curl values are quoted" {
