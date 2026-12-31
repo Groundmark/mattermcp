@@ -56,7 +56,9 @@ Posts that use `@all`, `@channel` or `@here` are refused. So is any post past `m
 
 You need:
 
-- an Apple Silicon Mac with macOS 15 or later, and Apple's Command Line Tools (`xcode-select --install`). Linux may work with `token_file`, but is untested
+- one of:
+  - an Apple Silicon Mac with macOS 15 or later, and Apple's Command Line Tools (`xcode-select --install`)
+  - x86-64 Linux with Clang 16 or later, installed before you build. It has been tested on Ubuntu with Clang 21. Linux has no Keychain, so use `token_file`
 - [Blood](https://github.com/anomalyco/blood) 0.0.28, which step 1 installs
 - a Mattermost personal access token for each account. An administrator has to turn these on, and by default only administrators can create them, so you may need to ask for permission
 
@@ -84,10 +86,18 @@ There are no [prebuilt binaries](#why-there-is-no-download). Then:
    List channels by ID, not name. To find one in Mattermost, open the channel's menu and choose **View Info**.
 
    `server_url` must be `https://`. If you reach Mattermost through a local tunnel, use https with a trusted certificate there too. For testing only, adding `"allow_http_loopback": true` accepts `http://127.0.0.1:<port>`: whoever holds that port on your machine, including another user while your tunnel is down, is sent your tokens. The server prints a warning when it's used.
-4. Save a token for each identity. This asks for the token, so it stays out of your shell history. Run it again to replace one:
+4. Save a token for each identity. These commands wait for you to enter the token, so it stays out of your shell history. Run them again to replace one.
+
+   On macOS, save it in the Keychain:
    ```sh
    security add-generic-password -U -a my-bot -s mattermcp-my-bot -w
    ```
+   On Linux, save it in a file only your account can read. Nothing shows as you paste the token; press Enter when you're done:
+   ```sh
+   mkdir -p ~/.config/mattermcp
+   (umask 077; read -rs token && printf '%s' "$token" > ~/.config/mattermcp/my-bot.token)
+   ```
+   Then, in `policy.json`, set that identity's `token_file` to the file's full path (`~` doesn't work there) and its `keychain_service` to `""`.
 5. Add it to Claude Code, then restart Claude Code:
    ```sh
    claude mcp add mattermost -- "$PWD/bin/mattermcp" "$PWD/policy.json"
@@ -174,7 +184,7 @@ Mattermost offers only one OAuth scope, `user`, so those tokens would also carry
 
 ## Questions, bugs and ideas
 
-Please use [GitHub issues](https://github.com/Groundmark/mattermcp/issues), so everything is in one place. For a bug, include what you did, what happened, and your macOS and Blood versions (`blood --version`).
+Please use [GitHub issues](https://github.com/Groundmark/mattermcp/issues), so everything is in one place. For a bug, include what you did, what happened, and your operating system and Blood versions (`blood --version`).
 
 **Leave out tokens, private messages and your audit log**, which holds the full text of posts and searches. If you find a security problem, don't open an issue. [Report it privately](https://github.com/Groundmark/mattermcp/security/advisories/new) instead. If a token may have leaked, revoke it first.
 
